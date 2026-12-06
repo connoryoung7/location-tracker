@@ -405,6 +405,122 @@ describe('GET /fragments/events', () => {
   });
 });
 
+describe('GET /fragments/moves', () => {
+  const HOME = buildArea({ id: 'home', userId: 'AB', name: 'Home', lat: 42.36, lon: -71.06 });
+  const WORK = buildArea({ id: 'work', userId: 'AB', name: 'Work <b>', lat: 42.37, lon: -71.04 });
+  const now = Math.floor(Date.now() / 1000);
+  const event = (type: GeofenceEvent['_type'], areaId: string, tst: number): GeofenceEvent => ({
+    _type: type,
+    userId: 'AB',
+    areaId,
+    lat: 0,
+    lon: 0,
+    tst,
+  });
+  /** Home → Work 40 days ago, back 29 days ago, and Home → Work again an hour ago; newest first, as stored. */
+  const HISTORY = [
+    event('area.entered', 'work', now - 3_000),
+    event('area.exited', 'home', now - 3_600),
+    event('area.entered', 'home', now - 29 * 86_400),
+    event('area.exited', 'work', now - 39 * 86_400),
+    event('area.entered', 'work', now - 40 * 86_400),
+    event('area.exited', 'home', now - 40 * 86_400 - 1_200),
+  ];
+
+  const readMovesData = (html: string) =>
+    JSON.parse(
+      html.match(/<script type="application\/json" id="moves-data">(.*?)<\/script>/s)![1]!,
+    );
+
+  test('the page polls the moves fragment with the selected user and its own period', async () => {
+    const html = await fetch(`${baseUrl}/`).then((res) => res.text());
+
+    const tag = html.slice(
+      html.indexOf('id="moves"'),
+      html.indexOf('>', html.indexOf('id="moves"')),
+    );
+    expect(tag).toContain('hx-get="/fragments/moves"');
+    expect(tag).toContain('hx-include="#user-scope, #moves-form"');
+    expect(tag).toContain('change from:#user-scope');
+    expect(tag).toContain('change from:#moves-form');
+    expect(tag).toContain('hx-sync="this:replace"');
+  });
+
+  test("lists the user's moves, says where they are, and embeds the arrows for the map", async () => {
+    areaEvents.listAreaEvents.mockImplementation(() => Promise.resolve(HISTORY));
+    areaRepo.listAreas.mockResolvedValueOnce([HOME, WORK]);
+
+    const res = await fetch(`${baseUrl}/fragments/moves?userId=AB&days=all&tz=UTC`);
+    const html = await res.text();
+
+    expect(res.status).toBe(200);
+    expect(areaEvents.listAreaEvents).toHaveBeenCalledWith('AB', { limit: 5_000 });
+    expect(areaRepo.listAreas).toHaveBeenCalledWith('AB');
+    expect(html).toContain('2 moves');
+    expect(html).toContain('At Work &lt;b&gt; since');
+    // Area names are untrusted, in the list and the embedded JSON alike.
+    expect(html).not.toContain('Work <b>');
+    const data = readMovesData(html);
+    expect(data.userId).toBe('AB');
+    expect(data.rows.map((row: { count: number }) => row.count)).toEqual([2, 1]);
+    expect(data.featureCollection.features.length).toBe(4);
+  });
+
+  test('counts only the chosen period, defaulting to 30 days', async () => {
+    areaEvents.listAreaEvents.mockImplementation(() => Promise.resolve(HISTORY));
+    areaRepo.listAreas.mockResolvedValue([HOME, WORK]);
+
+    const lastMonth = readMovesData(
+      await fetch(`${baseUrl}/fragments/moves?userId=AB`).then((res) => res.text()),
+    );
+    const lastWeek = readMovesData(
+      await fetch(`${baseUrl}/fragments/moves?userId=AB&days=7`).then((res) => res.text()),
+    );
+    areaRepo.listAreas.mockImplementation(() => Promise.resolve([]));
+
+    // Work → Home arrived 29 days ago, inside the default period; Home → Work 40 days ago is not.
+    expect(lastMonth.rows.map((row: { count: number }) => row.count)).toEqual([1, 1]);
+    expect(lastWeek.rows).toHaveLength(1);
+    expect(lastWeek.rows[0].fromLabel).toBe('Home');
+  });
+
+  test('says so when there are no moves', async () => {
+    const html = await fetch(`${baseUrl}/fragments/moves?userId=AB`).then((res) => res.text());
+
+    expect(html).toContain('No moves between areas in this period.');
+    expect(html).toContain('No area events yet');
+    expect(readMovesData(html).rows).toEqual([]);
+  });
+
+  test('prompts for a user and clears the map when none is selected', async () => {
+    const html = await fetch(`${baseUrl}/fragments/moves?userId=`).then((res) => res.text());
+
+    expect(html).toContain('Select a user');
+    expect(readMovesData(html)).toBeNull();
+    expect(areaEvents.listAreaEvents).not.toHaveBeenCalled();
+  });
+
+  test('rejects an over-long user or an unknown period', async () => {
+    const longUser = await fetch(`${baseUrl}/fragments/moves?userId=${'A'.repeat(65)}`);
+    const badPeriod = await fetch(`${baseUrl}/fragments/moves?userId=AB&days=toString`);
+
+    expect(longUser.status).toBe(422);
+    expect(badPeriod.status).toBe(422);
+    expect(await badPeriod.text()).not.toContain('moves-data');
+  });
+
+  test('shows a retry message without map data when the areas cannot be loaded', async () => {
+    areaRepo.listAreas.mockRejectedValueOnce(new Error('area store down'));
+
+    const res = await fetch(`${baseUrl}/fragments/moves?userId=AB`);
+    const html = await res.text();
+
+    expect(res.status).toBe(503);
+    expect(html).toContain('Could not load moves');
+    expect(html).not.toContain('moves-data');
+  });
+});
+
 describe('GET /fragments/places', () => {
   const grocery: VisitedPlace = {
     lat: 42.37,

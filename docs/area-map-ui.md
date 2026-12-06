@@ -33,6 +33,7 @@ config schema up front. The map UI never uses the key itself.
 | `GET /fragments/area-list?userId=`  | HTMX fragment — a user's areas as a table for the modal    |
 | `GET /fragments/events?userId=`     | HTMX fragment — a user's latest area events plus points    |
 | `GET /fragments/places?userId=`     | HTMX fragment — places a user stopped at; see below        |
+| `GET /fragments/moves?userId=`      | HTMX fragment — moves between areas, as list and arrows    |
 | `POST /areas`                       | Create an area; the server assigns its `id`                |
 | `PUT /areas/:userId/:areaId`        | Change an area's name and circle; see below                |
 | `PATCH /areas/:userId/:areaId`      | Put an area in a category, or take it out                  |
@@ -349,6 +350,15 @@ more and names each spot from their areas or from nearby OpenStreetMap places.
 Changing the user clears its results. Any place that is not yet an area offers
 **Save as area** in its list row and its map popup, which opens a pre-filled
 draft in the New area form for review. See [visited-places.md](visited-places.md).
+
+## Moves between areas
+
+The Moves between areas panel says where the selected user is now and lists how
+they move from one of their areas to another, busiest first; the map draws each
+move as an arrow between the two areas' centres, thicker the more often it is
+made. It is built from the stored area events, and is the groundwork for
+notifications that depend on where the user has already been. See
+[area-moves.md](area-moves.md).
 
 ## Recomputing event history
 

@@ -42,6 +42,11 @@
   --event-entered-color: #15803d;
   --event-exited-color: #dc2626;
   --place-color: #7c3aed;
+  /*
+   * Moves between areas: a neutral ink rather than a hue, so the arrows read as
+   * connections and never as one more category, event or place colour.
+   */
+  --move-color: #334155;
 
   /*
    * Pico's form controls and spacing are sized for full-width pages; a narrow
@@ -61,6 +66,7 @@
     --event-entered-color: #22c55e;
     --event-exited-color: #f87171;
     --place-color: #a78bfa;
+    --move-color: #cbd5e1;
   }
 }
 
@@ -872,6 +878,105 @@ body {
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
   color: var(--muted);
+}
+
+/* ---------- Moves between areas ---------- */
+
+.pico .moves-form label {
+  margin-bottom: var(--space-2);
+}
+
+.pico .move-position {
+  margin: 0 0 var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-md);
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+}
+
+.pico .move-position[data-kind='unknown'] {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.pico .move-list {
+  max-height: 30vh;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+}
+
+.pico .move-list > li {
+  list-style: none;
+  margin: 0 0 var(--space-1);
+}
+
+.pico .move-locate {
+  --pico-background-color: transparent;
+  --pico-border-color: transparent;
+  --pico-color: var(--pico-color);
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0 var(--space-2);
+  width: 100%;
+  margin: 0;
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  border-left: 3px solid var(--move-color);
+  border-radius: var(--radius-sm);
+  box-shadow: none;
+  font-size: var(--text-md);
+  text-align: left;
+}
+
+/* Same as `.area-locate`: keep the text colour and use the accent tint. */
+.pico .move-locate:is(:hover, :focus-visible) {
+  --pico-background-color: color-mix(in srgb, var(--accent) 12%, var(--surface-raised));
+  --pico-color: inherit;
+}
+
+.move-route {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.move-count {
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.move-detail {
+  grid-column: 1 / -1;
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.pico .move-recent {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-sm);
+}
+
+.pico .move-recent summary {
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.pico .move-recent ol {
+  margin: var(--space-1) 0 0;
+  padding-left: var(--space-4);
+}
+
+.pico .move-recent li {
+  margin: 0;
+}
+
+.pico .move-recent time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---------- Places visited ---------- */

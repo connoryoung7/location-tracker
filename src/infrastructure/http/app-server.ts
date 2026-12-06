@@ -7,6 +7,12 @@ import {
   type AreaEventListRow,
   type AreaEventView,
 } from '@/application/build-area-event-view.ts';
+import { buildAreaMoveGraph } from '@/application/build-area-move-graph.ts';
+import {
+  buildAreaMoveView,
+  type AreaMoveRow,
+  type AreaMoveView,
+} from '@/application/build-area-move-view.ts';
 import {
   buildAreaListView,
   type AreaCategoryRow,
@@ -413,13 +419,81 @@ function renderEventsError(): string {
   return `<p class="notice legend-error" data-tone="error" role="alert">Could not load events. Retrying…</p>`;
 }
 
-/** The periods the places form offers, in days; `all` reads the whole history. */
+/**
+ * The periods the places and moves forms offer, in days; `all` reads the whole
+ * history.
+ */
 const PLACE_PERIOD_DAYS: Record<string, number | undefined> = {
   '7': 7,
   '30': 30,
   '90': 90,
   all: undefined,
 };
+
+/**
+ * The period select for the places and moves forms. The two share the periods
+ * but not the element: each form sends its own.
+ */
+function renderPeriodSelect(): string {
+  return `<label>Period
+            <select name="days">
+              <option value="7">Last 7 days</option>
+              <option value="30" selected>Last 30 days</option>
+              <option value="90">Last 90 days</option>
+              <option value="all">All time</option>
+            </select>
+          </label>`;
+}
+
+/**
+ * How many of a user's newest area events the moves graph is built from. Events
+ * are a handful a day, so this reaches back years; past it, "All time" means
+ * the newest this many.
+ */
+const MOVE_EVENT_LIMIT = 5_000;
+
+function renderMovesData(view: AreaMoveView | null): string {
+  return `<script type="application/json" id="moves-data">${escapeJsonForScript(view)}</script>`;
+}
+
+function renderMoveRow(row: AreaMoveRow): string {
+  return `
+      <li class="move-row">
+        <button type="button" class="move-locate" data-edge-id="${escapeHtml(row.edgeId)}" data-bounds="${escapeHtml(JSON.stringify(row.bounds))}">
+          <span class="move-route">${escapeHtml(row.fromLabel)} <span aria-label="to">→</span> ${escapeHtml(row.toLabel)}</span>
+          <span class="move-count">${row.count} ${row.count === 1 ? 'move' : 'moves'}</span>
+          <span class="move-detail">${escapeHtml(row.travelLabel)} · last <time datetime="${row.lastArrivedIso}">${escapeHtml(row.lastArrivedLabel)}</time></span>
+        </button>
+      </li>`;
+}
+
+function renderMovesFragment(view: AreaMoveView): string {
+  const position = `<p class="move-position" data-kind="${view.position.kind}">${escapeHtml(view.position.summary)}</p>`;
+  const list =
+    view.rows.length === 0
+      ? '<p class="events-empty">No moves between areas in this period.</p>'
+      : `<ol class="move-list">${view.rows.map(renderMoveRow).join('')}</ol>`;
+  const recent =
+    view.recentMoves.length === 0
+      ? ''
+      : `
+    <details class="move-recent">
+      <summary>Latest moves</summary>
+      <ol>${view.recentMoves
+        .map(
+          (move) =>
+            `<li>${escapeHtml(move.fromLabel)} → ${escapeHtml(move.toLabel)} <time datetime="${move.arrivedIso}">${escapeHtml(move.arrivedLabel)}</time></li>`,
+        )
+        .join('')}</ol>
+    </details>`;
+
+  return `
+    ${position}
+    ${list}
+    ${recent}
+    ${renderMovesData(view)}
+  `;
+}
 
 /** How many kinds of place the summary line names. */
 const PLACE_CATEGORY_LIMIT = 4;
@@ -649,6 +723,26 @@ function renderPage(selectedUserId?: string): string {
         ></div>
       </section>
 
+      <!--
+        The user's moves between their areas, as a list here and arrows on the map.
+        Polled like the events, which it is built from, so the position stays current.
+      -->
+      <section class="panel" id="moves-panel" aria-labelledby="moves-heading">
+        <h2 id="moves-heading">Moves between areas</h2>
+        <p class="panel-hint">Where this user is now, and how they get from one area to another.</p>
+        <form id="moves-form" class="moves-form">
+          ${renderPeriodSelect()}
+        </form>
+        <div
+          id="moves"
+          hx-get="/fragments/moves"
+          hx-include="#user-scope, #moves-form"
+          hx-trigger="load, change from:#user-scope, change from:#moves-form, refresh, every ${REFRESH_INTERVAL}"
+          hx-sync="this:replace"
+          hx-swap="innerHTML"
+        ></div>
+      </section>
+
       <section class="panel" aria-labelledby="recompute-heading">
         <h2 id="recompute-heading">Event history</h2>
         <p class="panel-hint">Rebuild this user's entry and exit events from their stored locations and their current areas.</p>
@@ -664,14 +758,7 @@ function renderPage(selectedUserId?: string): string {
         <h2 id="places-heading">Places visited</h2>
         <p class="panel-hint">Find where this user stopped for 5 minutes or more, and what was there.</p>
         <form id="places-form" class="places-form" hx-get="/fragments/places" hx-include="#user-scope" hx-target="#places" hx-swap="innerHTML" hx-disabled-elt="find button">
-          <label>Period
-            <select name="days">
-              <option value="7">Last 7 days</option>
-              <option value="30" selected>Last 30 days</option>
-              <option value="90">Last 90 days</option>
-              <option value="all">All time</option>
-            </select>
-          </label>
+          ${renderPeriodSelect()}
           <button type="submit" class="secondary" data-user-submit disabled>Find places</button>
           <span class="htmx-indicator" aria-busy="true">Finding places…</span>
         </form>
@@ -949,6 +1036,53 @@ export function createAppServer(deps: AppDeps) {
     } catch (error) {
       deps.logger.error('Failed to load events', error);
       res.status(503).type('html').send(renderEventsError());
+    }
+  });
+
+  app.get('/fragments/moves', async (req, res) => {
+    const user = parseUserId(req.query.userId);
+    if (user.kind === 'missing') {
+      // Carries an empty data block so the map drops the previous user's arrows.
+      res
+        .type('html')
+        .send(
+          `<p class="events-empty">Select a user above to see their moves.</p>${renderMovesData(null)}`,
+        );
+      return;
+    }
+    if (user.kind === 'invalid') {
+      res.status(422).type('html').send(renderUserError());
+      return;
+    }
+    const period = typeof req.query.days === 'string' ? req.query.days : '30';
+    if (!Object.hasOwn(PLACE_PERIOD_DAYS, period)) {
+      res.status(422).type('html').send(renderPlacesNotice('Choose a period from the list.'));
+      return;
+    }
+
+    const { userId } = user;
+    const days = PLACE_PERIOD_DAYS[period];
+    const since = days === undefined ? undefined : Math.floor(Date.now() / 1000) - days * 86_400;
+    try {
+      // Areas are needed, not optional as for the events: they place the arrows.
+      const [events, areas] = await Promise.all([
+        deps.areaEvents.listAreaEvents(userId, { limit: MOVE_EVENT_LIMIT }),
+        deps.areaRepo.listAreas(userId),
+      ]);
+      const graph = buildAreaMoveGraph(events, areas, { since });
+      const timeZone = typeof req.query.tz === 'string' ? req.query.tz : undefined;
+      res
+        .type('html')
+        .send(renderMovesFragment(buildAreaMoveView(userId, graph, { timeZone, areas })));
+    } catch (error) {
+      deps.logger.error('Failed to load moves', error);
+      // No data block, so the map keeps the arrows it last drew until the next poll.
+      res
+        .status(503)
+        .type('html')
+        .send(
+          '<p class="notice legend-error" data-tone="error" role="alert">Could not load moves. Retrying…</p>',
+        );
     }
   });
 
