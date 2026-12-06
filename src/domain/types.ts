@@ -356,3 +356,33 @@ export type PointOfInterest = {
   lat: number;
   lon: number;
 };
+
+/**
+ * One move between two of a user's areas: they left one, and the next area
+ * they arrived at was a different one. Worked out from their area events, so
+ * it is only as precise as those are.
+ */
+export type AreaMove = {
+  fromAreaId: string;
+  toAreaId: string;
+  /**
+   * When leaving was confirmed (Unix epoch seconds). Exits wait out the geofence
+   * cushion, so between areas close together the arrival can be confirmed
+   * first; this is then capped at `arrivedAt`.
+   */
+  leftAt: number;
+  /** When the user entered the area they moved to (Unix epoch seconds). */
+  arrivedAt: number;
+};
+
+/**
+ * Where a user is in their graph of areas, going by their latest area events.
+ * This is the "you are here" a notification rule will check progress against.
+ */
+export type AreaPosition =
+  /** Inside an area. With overlapping areas, the one entered most recently. */
+  | { kind: 'at'; areaId: string; since: number }
+  /** Outside every area, having last left this one. */
+  | { kind: 'travelling'; fromAreaId: string; since: number }
+  /** No area events to go by. */
+  | { kind: 'unknown' };

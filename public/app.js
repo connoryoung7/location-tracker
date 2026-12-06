@@ -1,3 +1,4 @@
+import { attachAreaMoves, MOVES_ARROW_LAYER_ID, MOVES_HIT_LAYER_ID } from '/static/area-moves.js';
 import { basemapStyleFor, followColorScheme } from '/static/basemap.js';
 import { createConfirmDialog } from '/static/confirm-dialog.js';
 import { attachDotTooltip } from '/static/dot-tooltip.js';
@@ -192,6 +193,16 @@ const visitedPlaces = attachVisitedPlaces(map, {
     });
     return proposal;
   },
+});
+
+// Also registered after the load handler, so its layers can go under the event points.
+const areaMoves = attachAreaMoves(map, {
+  Popup,
+  showPopup,
+  isDrawing: () => drawState !== 'idle',
+  isCurrentUser: (userId) => userId === userSelect.value,
+  beforeLayerId: 'events-points',
+  colorScheme,
 });
 
 function formatEventTime(isoTime) {
@@ -400,10 +411,12 @@ document.body.addEventListener('htmx:afterRequest', (event) => {
   }
 });
 
-// Recompute replaces the user's history, so reload the list once it succeeds.
+// Recompute replaces the user's history, so reload the list, and the moves
+// built from it, once it succeeds.
 document.body.addEventListener('htmx:afterRequest', (event) => {
   if (event.detail.elt.id === 'recompute-form' && event.detail.successful) {
     window.htmx?.trigger('#events', 'refresh');
+    window.htmx?.trigger('#moves', 'refresh');
   }
 });
 
@@ -412,11 +425,14 @@ map.on('click', 'areas-fill', (event) => {
   if (drawState !== 'idle') {
     return;
   }
-  // An event or place point inside the area opens its own popup instead.
-  if (
-    map.queryRenderedFeatures(event.point, { layers: ['events-points', PLACES_LAYER_ID] }).length >
-    0
-  ) {
+  // An event or place point, or a move's arrow, inside the area opens its own popup instead.
+  const overlayLayers = [
+    'events-points',
+    PLACES_LAYER_ID,
+    MOVES_HIT_LAYER_ID,
+    MOVES_ARROW_LAYER_ID,
+  ];
+  if (map.queryRenderedFeatures(event.point, { layers: overlayLayers }).length > 0) {
     return;
   }
 
@@ -616,8 +632,9 @@ const areaForm = createAreaForm(document, {
   },
   saved: () => {
     window.htmx?.trigger('#areas', 'refresh');
-    // Events are named after their area's current name, so a rename shows there too.
+    // Events and moves are named after their area's current name, so a rename shows there too.
     window.htmx?.trigger('#events', 'refresh');
+    window.htmx?.trigger('#moves', 'refresh');
   },
 });
 
@@ -692,6 +709,7 @@ watchUserScope(document, {
     // when it answers; cancel it now so its button is free for the new user.
     window.htmx?.trigger('#places-form', 'htmx:abort');
     visitedPlaces.clear();
+    areaMoves.clear();
     showNotice('recompute-result', 'info', '');
   },
 });
