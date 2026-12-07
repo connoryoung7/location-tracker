@@ -46,4 +46,20 @@ describe('NotificationEventPublisher', () => {
       'User CD exited area "area-2" at 1, 2 (tst=1700000100)',
     );
   });
+
+  test('sends nothing for an area.moved event: route rules notify for moves', async () => {
+    const notificationSender = mockNotificationSender();
+    const publisher = new NotificationEventPublisher(notificationSender);
+
+    await publisher.publish({
+      _type: 'area.moved',
+      userId: 'AB',
+      fromAreaId: 'home',
+      toAreaId: 'work',
+      leftAt: 1,
+      arrivedAt: 2,
+    });
+
+    expect(notificationSender.sendNotification).not.toHaveBeenCalled();
+  });
 });

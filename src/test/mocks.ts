@@ -10,6 +10,7 @@ import type {
   Logger,
   MetricsCollector,
   NotificationSender,
+  RouteRuleRepository,
 } from '@/domain/ports.ts';
 import type { GeocodingResult } from '@/domain/types.ts';
 
@@ -102,6 +103,20 @@ export function mockNotificationSender(): {
 } {
   return {
     sendNotification: mock(() => Promise.resolve()),
+  };
+}
+
+export function mockRouteRuleRepository(): {
+  [K in keyof RouteRuleRepository]: ReturnType<typeof mock>;
+} {
+  return {
+    listRules: mock(() => Promise.resolve([])),
+    getRule: mock(() => Promise.resolve(undefined)),
+    addRule: mock(() => Promise.resolve()),
+    updateRule: mock(() => Promise.resolve(true)),
+    removeRule: mock(() => Promise.resolve(true)),
+    recordFiring: mock(() => Promise.resolve(true)),
+    listLatestFirings: mock(() => Promise.resolve([])),
   };
 }
 

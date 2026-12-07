@@ -105,3 +105,19 @@ export class AreaMoveTracker {
     };
   }
 }
+
+/**
+ * The events in time order, one group per location fix. Events of one fix
+ * share its `tst`; the repository returns them newest first, so this sorts
+ * rather than trusting the order.
+ */
+export function groupEventsByFix(events: GeofenceEvent[]): GeofenceEvent[][] {
+  const sorted = [...events].sort((a, b) => a.tst - b.tst);
+  const fixes: GeofenceEvent[][] = [];
+  for (const event of sorted) {
+    const current = fixes.at(-1);
+    if (current?.[0]?.tst === event.tst) current.push(event);
+    else fixes.push([event]);
+  }
+  return fixes;
+}

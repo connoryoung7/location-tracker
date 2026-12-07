@@ -13,6 +13,7 @@ import {
   updateUserSelect,
   watchUserScope,
 } from '/static/user-scope.js';
+import { attachRouteRules } from '/static/route-rules.js';
 import { attachVisitedPlaces, PLACES_LAYER_ID } from '/static/visited-places.js';
 // maplibre-gl v6 ships named ESM exports only — there is no default export.
 import {
@@ -204,6 +205,8 @@ const areaMoves = attachAreaMoves(map, {
   beforeLayerId: 'events-points',
   colorScheme,
 });
+
+attachRouteRules({ refreshRules: () => window.htmx?.trigger('#rules', 'refresh') });
 
 function formatEventTime(isoTime) {
   return new Date(isoTime).toLocaleString();
@@ -632,9 +635,11 @@ const areaForm = createAreaForm(document, {
   },
   saved: () => {
     window.htmx?.trigger('#areas', 'refresh');
-    // Events and moves are named after their area's current name, so a rename shows there too.
+    // Events, moves and rules are named after their area's current name, so a
+    // rename shows there too; a new area is also a new step to choose from.
     window.htmx?.trigger('#events', 'refresh');
     window.htmx?.trigger('#moves', 'refresh');
+    window.htmx?.trigger('#rules', 'refresh');
   },
 });
 

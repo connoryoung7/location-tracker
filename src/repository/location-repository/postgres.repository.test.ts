@@ -52,6 +52,8 @@ describe.skipIf(!url)('Postgres replay crash recovery', () => {
       { ...event, tst: 2 },
     ]);
     expect(await repo.listAreaEvents('u')).toHaveLength(3);
+    // Strictly before: the event at 2 itself is left out.
+    expect(await repo.listAreaEvents('u', { before: 2 })).toEqual([event]);
   });
 
   test('replacement and replay state roll back together on failure', async () => {

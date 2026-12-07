@@ -1,4 +1,4 @@
-import { test, expect, describe } from 'bun:test';
+import { test, expect, describe, mock } from 'bun:test';
 import { handleLocation } from '@/application/handlers/location.handler.ts';
 import {
   mockEventPublisher,
@@ -82,6 +82,80 @@ describe('handleLocation', () => {
     });
 
     expect(geofence.evaluate).toHaveBeenCalledWith('AB', 2, 1, 3);
+  });
+
+  test('checks moves after publishing, inside the lock, only for a fix with events', async () => {
+    const event: GeofenceEvent = {
+      _type: 'area.entered',
+      userId: 'AB',
+      areaId: 'area-1',
+      lat: 1,
+      lon: 2,
+      tst: 3,
+    };
+    const geofence = mockGeofenceEvaluator();
+    const eventPublisher = mockEventPublisher();
+    const calls: string[] = [];
+    eventPublisher.publish.mockImplementation(async () => {
+      calls.push('publish');
+    });
+    const areaMoves = mock(async (_userId: string, _events: GeofenceEvent[]) => {
+      calls.push('moves');
+    });
+    let isLocked = false;
+    const userLock = {
+      withUserLock: async <T>(_userId: string, work: () => Promise<T>) => {
+        isLocked = true;
+        try {
+          return await work();
+        } finally {
+          isLocked = false;
+        }
+      },
+    };
+    const deps = {
+      repo: mockLocationRepository(),
+      logger: mockLogger(),
+      reverseGeocoder: mockGeocoder(),
+      geofence,
+      eventPublisher,
+      userLock,
+      areaMoves: mock(async (userId: string, events: GeofenceEvent[]) => {
+        expect(isLocked).toBe(true);
+        await areaMoves(userId, events);
+      }),
+    };
+
+    await handleLocation(buildLocationPayload({ tid: 'AB' }), deps);
+    expect(deps.areaMoves).not.toHaveBeenCalled();
+
+    geofence.evaluate.mockResolvedValue([event]);
+    await handleLocation(buildLocationPayload({ tid: 'AB' }), deps);
+    expect(areaMoves).toHaveBeenCalledWith('AB', [event]);
+    expect(calls).toEqual(['publish', 'moves']);
+  });
+
+  test('a failed move check is logged and never fails the location', async () => {
+    const geofence = mockGeofenceEvaluator();
+    geofence.evaluate.mockResolvedValue([
+      { _type: 'area.exited', userId: 'AB', areaId: 'area-1', lat: 1, lon: 2, tst: 3 },
+    ]);
+    const logger = mockLogger();
+
+    await handleLocation(buildLocationPayload(), {
+      repo: mockLocationRepository(),
+      logger,
+      reverseGeocoder: mockGeocoder(),
+      geofence,
+      eventPublisher: mockEventPublisher(),
+      areaMoves: async () => {
+        throw new Error('store down');
+      },
+    });
+
+    expect(logger.error).toHaveBeenCalledWith(
+      'Checking moves and route rules failed: Error: store down',
+    );
   });
 });
 

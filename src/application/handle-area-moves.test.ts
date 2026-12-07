@@ -1,0 +1,187 @@
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { buildAreaMoveGraph } from '@/application/build-area-move-graph.ts';
+import { handleAreaMoves, type HandleAreaMovesDeps } from '@/application/handle-area-moves.ts';
+import type { GeofenceEvent } from '@/domain/events.ts';
+import type { AreaMove } from '@/domain/types.ts';
+import { runMigrations } from '@/infrastructure/persistence/migrate.ts';
+import { SqliteLocationRepository } from '@/repository/location-repository/sqlite.repository.ts';
+import { SqliteRouteRuleRepository } from '@/repository/route-rule-repository/sqlite.repository.ts';
+import { buildArea, buildRouteRule } from '@/test/factories.ts';
+import {
+  mockAreaRepository,
+  mockEventPublisher,
+  mockLogger,
+  mockNotificationSender,
+} from '@/test/mocks.ts';
+
+const AREAS = [
+  buildArea({ id: 'home', name: 'Home' }),
+  buildArea({ id: 'gym', name: 'Gym' }),
+  buildArea({ id: 'work', name: 'Work' }),
+  buildArea({ id: 'cafe', name: 'Cafe' }),
+];
+
+function fix(tst: number, ...changes: [type: 'entered' | 'exited', areaId: string][]) {
+  return changes.map(
+    ([type, areaId]): GeofenceEvent => ({
+      _type: `area.${type}`,
+      userId: 'AB',
+      areaId,
+      lat: 0,
+      lon: 0,
+      tst,
+    }),
+  );
+}
+
+let db: Database;
+let locations: SqliteLocationRepository;
+let routeRules: SqliteRouteRuleRepository;
+let deps: HandleAreaMovesDeps & {
+  eventPublisher: ReturnType<typeof mockEventPublisher>;
+  notificationSender: ReturnType<typeof mockNotificationSender>;
+};
+
+beforeEach(() => {
+  db = new Database(':memory:');
+  runMigrations(db);
+  locations = new SqliteLocationRepository(db);
+  routeRules = new SqliteRouteRuleRepository(db);
+  const areaRepo = mockAreaRepository();
+  areaRepo.listAreas.mockImplementation(() => Promise.resolve(AREAS));
+  deps = {
+    areaEvents: locations,
+    areaRepo,
+    routeRules,
+    eventPublisher: mockEventPublisher(),
+    notificationSender: mockNotificationSender(),
+    logger: mockLogger(),
+    now: () => 1_000_000,
+  };
+});
+
+afterEach(() => {
+  db.close();
+});
+
+/** What ingestion does for each fix: store its events, then handle the moves. */
+async function ingest(events: GeofenceEvent[]): Promise<AreaMove[]> {
+  for (const event of events) locations.saveAreaEvent(event);
+  return handleAreaMoves('AB', events, deps);
+}
+
+describe('handleAreaMoves', () => {
+  test('publishes each move the fix completes as an area.moved event', async () => {
+    await ingest(fix(100, ['entered', 'home']));
+    await ingest(fix(200, ['exited', 'home']));
+    const moves = await ingest(fix(300, ['entered', 'work']));
+
+    expect(moves).toEqual([{ fromAreaId: 'home', toAreaId: 'work', leftAt: 200, arrivedAt: 300 }]);
+    expect(deps.eventPublisher.publish).toHaveBeenCalledTimes(1);
+    expect(deps.eventPublisher.publish).toHaveBeenCalledWith({
+      _type: 'area.moved',
+      userId: 'AB',
+      fromAreaId: 'home',
+      toAreaId: 'work',
+      leftAt: 200,
+      arrivedAt: 300,
+    });
+  });
+
+  test('notifies once when a rule is completed, naming the areas', async () => {
+    await routeRules.addRule(
+      buildRouteRule({ name: 'Morning', steps: ['home', 'gym', 'work'], maxStops: 1 }),
+    );
+
+    await ingest(fix(100, ['entered', 'home']));
+    await ingest(fix(200, ['exited', 'home']));
+    await ingest(fix(300, ['entered', 'gym']));
+    await ingest(fix(400, ['exited', 'gym']));
+    await ingest(fix(500, ['entered', 'cafe']));
+    expect(deps.notificationSender.sendNotification).not.toHaveBeenCalled();
+    // Handed over: work is entered on the same fix that confirms leaving the cafe.
+    await ingest(fix(600, ['exited', 'cafe'], ['entered', 'work']));
+
+    expect(deps.notificationSender.sendNotification).toHaveBeenCalledTimes(1);
+    expect(deps.notificationSender.sendNotification).toHaveBeenCalledWith(
+      'AB went Home → Gym → Work',
+      'Route rule "Morning": AB went Home → Gym → Work with 1 stop on the way, arriving at 1970-01-01T00:10:00.000Z.',
+    );
+    expect(await routeRules.listLatestFirings('AB')).toEqual([
+      { ruleId: 'rule-1', userId: 'AB', arrivedAt: 600, firedAt: 1_000_000 },
+    ]);
+  });
+
+  test('the same fix handled twice notifies once', async () => {
+    await routeRules.addRule(buildRouteRule({ steps: ['home', 'work'] }));
+    await ingest(fix(100, ['entered', 'home']));
+    await ingest(fix(200, ['exited', 'home']));
+    const arrival = fix(300, ['entered', 'work']);
+
+    // Handled again before its events were stored the second time, and after.
+    await handleAreaMoves('AB', arrival, deps);
+    await handleAreaMoves('AB', arrival, deps);
+
+    expect(deps.notificationSender.sendNotification).toHaveBeenCalledTimes(1);
+  });
+
+  test('does not fire for a nested container, a disabled rule or a deleted area', async () => {
+    await routeRules.addRule(buildRouteRule({ id: 'nested', steps: ['home', 'gym'] }));
+    await routeRules.addRule(
+      // gym → work does happen below, but the rule is off.
+      buildRouteRule({ id: 'off', steps: ['gym', 'work'], isEnabled: false }),
+    );
+    await routeRules.addRule(buildRouteRule({ id: 'gone', steps: ['deleted', 'work'] }));
+
+    // Gym surrounds home: leaving home is being back in the gym, not a move.
+    await ingest(fix(100, ['entered', 'gym']));
+    await ingest(fix(200, ['entered', 'home']));
+    await ingest(fix(300, ['exited', 'home']));
+    await ingest(fix(400, ['exited', 'gym']));
+    await ingest(fix(500, ['entered', 'work']));
+    await ingest(fix(600, ['exited', 'work']));
+    await ingest(fix(700, ['entered', 'deleted']));
+    await ingest(fix(800, ['exited', 'deleted']));
+    await ingest(fix(900, ['entered', 'work']));
+
+    expect(deps.notificationSender.sendNotification).not.toHaveBeenCalled();
+  });
+
+  test('a fix that completes no move reads no rules', async () => {
+    const listRules = spyOn(routeRules, 'listRules');
+
+    expect(await handleAreaMoves('AB', [], deps)).toEqual([]);
+    expect(await ingest(fix(100, ['entered', 'home']))).toEqual([]);
+    expect(listRules).not.toHaveBeenCalled();
+    expect(deps.eventPublisher.publish).not.toHaveBeenCalled();
+  });
+
+  test('finds the same moves live, fix by fix, as the move graph finds in the stored events', async () => {
+    const fixes = [
+      fix(100, ['entered', 'home']),
+      fix(200, ['exited', 'home']),
+      fix(300, ['entered', 'gym']),
+      fix(400, ['entered', 'cafe']),
+      fix(450, ['exited', 'gym']),
+      fix(500, ['exited', 'cafe'], ['entered', 'work']),
+      fix(600, ['exited', 'work']),
+      fix(700, ['entered', 'work']),
+      fix(800, ['exited', 'work']),
+      fix(900, ['entered', 'home']),
+    ];
+    const live: AreaMove[] = [];
+    for (const events of fixes) live.push(...(await ingest(events)));
+
+    const graph = buildAreaMoveGraph(await locations.listAreaEvents('AB'), AREAS, {
+      recentMoveLimit: 100,
+    });
+    expect(live).toEqual(graph.recentMoves);
+    expect(live.map((move) => `${move.fromAreaId}→${move.toAreaId}`)).toEqual([
+      'home→gym',
+      'gym→cafe',
+      'cafe→work',
+      'work→home',
+    ]);
+  });
+});

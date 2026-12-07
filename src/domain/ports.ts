@@ -7,6 +7,8 @@ import type {
   GeofenceReplayState,
   LocationPayload,
   PointOfInterest,
+  RouteRule,
+  RouteRuleFiring,
   TransitionPayload,
   WaypointPayload,
 } from '@/domain/types.ts';
@@ -159,8 +161,38 @@ export interface LocationHistoryRepository {
 }
 
 export interface AreaEventRepository {
-  /** A user's area events, newest first. */
-  listAreaEvents(userId: string, options?: { limit?: number }): Promise<GeofenceEvent[]>;
+  /**
+   * A user's area events, newest first.
+   *
+   * @param options.before Only events strictly before this time (Unix epoch seconds).
+   */
+  listAreaEvents(
+    userId: string,
+    options?: { limit?: number; before?: number },
+  ): Promise<GeofenceEvent[]>;
+}
+
+/** A user's route rules and when they fired. Every method is scoped to one user. */
+export interface RouteRuleRepository {
+  /** Ordered by name, ignoring case. */
+  listRules(userId: string): Promise<RouteRule[]>;
+  getRule(userId: string, ruleId: string): Promise<RouteRule | undefined>;
+  addRule(rule: RouteRule): Promise<void>;
+  /** Returns false if the user has no such rule. */
+  updateRule(
+    userId: string,
+    ruleId: string,
+    changes: Partial<Omit<RouteRule, 'id' | 'userId'>>,
+  ): Promise<boolean>;
+  /** Deletes the rule and its firings. Returns false if there is no such rule. */
+  removeRule(userId: string, ruleId: string): Promise<boolean>;
+  /**
+   * Records that a rule fired for an arrival. Returns false, and changes
+   * nothing, if it has already fired for that arrival.
+   */
+  recordFiring(firing: RouteRuleFiring): Promise<boolean>;
+  /** The latest firing of each of the user's rules that has fired. */
+  listLatestFirings(userId: string): Promise<RouteRuleFiring[]>;
 }
 
 export interface TrackedUserRepository {

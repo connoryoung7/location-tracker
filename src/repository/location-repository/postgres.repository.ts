@@ -244,6 +244,35 @@ export class PostgresLocationRepository
     `;
     await this
       .conn`CREATE INDEX IF NOT EXISTS area_events_user_id_tst_idx ON area_events (user_id, tst)`;
+    // Route rules notify when a user goes through their areas in order. `steps`
+    // is a JSON array of area IDs; a firing is keyed by the arrival that
+    // completed the rule, so the same fix can only notify once.
+    await this.conn`
+      CREATE TABLE IF NOT EXISTS route_rules (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        steps TEXT NOT NULL,
+        max_stops INTEGER NOT NULL DEFAULT 0,
+        within_seconds INTEGER,
+        is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      )
+    `;
+    await this.conn`CREATE INDEX IF NOT EXISTS route_rules_user_id_idx ON route_rules (user_id)`;
+    await this.conn`
+      CREATE TABLE IF NOT EXISTS route_rule_firings (
+        rule_id TEXT NOT NULL REFERENCES route_rules (id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL,
+        arrived_at INTEGER NOT NULL,
+        fired_at INTEGER NOT NULL,
+        PRIMARY KEY (rule_id, arrived_at)
+      )
+    `;
+    await this.conn`
+      CREATE INDEX IF NOT EXISTS route_rule_firings_user_id_idx ON route_rule_firings (user_id)
+    `;
   }
 
   async saveAreaEvent(event: GeofenceEvent): Promise<void> {
@@ -323,11 +352,19 @@ export class PostgresLocationRepository
 
   async listAreaEvents(
     userId: string,
-    { limit = DEFAULT_AREA_EVENT_LIMIT }: { limit?: number } = {},
+    { limit = DEFAULT_AREA_EVENT_LIMIT, before }: { limit?: number; before?: number } = {},
   ): Promise<GeofenceEvent[]> {
-    const rows: AreaEventRow[] = await this.conn`
-      SELECT type, user_id, area_id, area_name, lat, lon, tst FROM area_events
-      WHERE user_id = ${userId} ORDER BY tst DESC, id DESC LIMIT ${limit}`;
+    // Two queries rather than a sentinel: `tst` is an INTEGER, so a bound past
+    // its range would be rejected rather than compared.
+    const rows: AreaEventRow[] =
+      before === undefined
+        ? await this.conn`
+            SELECT type, user_id, area_id, area_name, lat, lon, tst FROM area_events
+            WHERE user_id = ${userId} ORDER BY tst DESC, id DESC LIMIT ${limit}`
+        : await this.conn`
+            SELECT type, user_id, area_id, area_name, lat, lon, tst FROM area_events
+            WHERE user_id = ${userId} AND tst < ${before}
+            ORDER BY tst DESC, id DESC LIMIT ${limit}`;
     return rows.map(toGeofenceEvent);
   }
 

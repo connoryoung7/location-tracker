@@ -4,9 +4,9 @@ The **Moves between areas** panel in the map UI shows how a user gets from one o
 their areas to another: a directed graph whose nodes are their areas and whose edges
 are the moves between them, such as "Home → Work, 8 moves, usually 25 min".
 
-It is the groundwork for notifications that depend on where a user has already been
-("they reached Work, having left Home"), not only on the area they just entered.
-Nothing notifies yet; see [Towards notifications](#towards-notifications).
+It is also what [route rules](route-rules.md) are built on: notifications that
+depend on where a user has already been ("they reached Work, having left Home"),
+not only on the area they just entered. Each row's **Notify me** sets one up.
 
 ## What you see
 
@@ -99,20 +99,14 @@ field generated in `public/area-moves.js`, so the map can recolour it for the li
 and dark basemaps (`--move-color` in `public/app.css`) without a sprite or a font
 glyph from the basemap.
 
-## Towards notifications
+## Live, for route rules
 
-The pieces a notification rule needs are already separate from the UI:
-
-- `AreaMoveTracker` is incremental: `applyFix(events)` takes one fix's events and
-  returns the moves they complete, and `position` says where the user is. It is
-  built to be fed live events from the ingestion path as well as history, so the
-  graph and any future notification always agree on what a move is.
-- `AreaMove` and `AreaPosition` live in `src/domain/types.ts`, ready to become an
-  `area.moved` event or to be stored per user.
-
-A rule such as "notify when they reach Work, having come from Home", or an ordered
-route like Home → Gym → Work, can then be checked against the user's latest moves
-each time a fix completes one.
+`AreaMoveTracker` is incremental: `applyFix(events)` takes one fix's events and
+returns the moves they complete. Ingestion uses it on every fix that enters or
+exits an area, replaying the user's recent events first, publishes each new move
+as an `area.moved` event and checks the user's [route rules](route-rules.md).
+Because the graph and the rules go through the same tracker, they always agree on
+what a move is.
 
 ## Route
 

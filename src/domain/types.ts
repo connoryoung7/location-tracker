@@ -386,3 +386,40 @@ export type AreaPosition =
   | { kind: 'travelling'; fromAreaId: string; since: number }
   /** No area events to go by. */
   | { kind: 'unknown' };
+
+/** The most areas a route rule's path can have. */
+export const MAX_ROUTE_RULE_STEPS = 10;
+
+/** The most stops a route rule allows between one step and the next. */
+export const MAX_ROUTE_RULE_STOPS = 10;
+
+/**
+ * A notification that fires when a user goes through some of their areas in
+ * order: "Home → Gym → Work". It fires on arriving at the last step.
+ */
+export type RouteRule = {
+  id: string;
+  /** The user whose moves the rule follows. */
+  userId: string;
+  name: string;
+  /** Area IDs, in the order the user must reach them. At least two. */
+  steps: string[];
+  /**
+   * How many other areas the user may stop at between one step and the next.
+   * 0 means the moves must come back to back.
+   */
+  maxStops: number;
+  /** The most time from leaving the first step to arriving at the last, if limited. */
+  withinSeconds: number | null;
+  isEnabled: boolean;
+};
+
+/** A time a route rule fired. One per rule and arrival, so a fix seen twice notifies once. */
+export type RouteRuleFiring = {
+  ruleId: string;
+  userId: string;
+  /** When the user arrived at the rule's last step (Unix epoch seconds). */
+  arrivedAt: number;
+  /** When the notification was sent (Unix epoch seconds). */
+  firedAt: number;
+};

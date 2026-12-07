@@ -24,4 +24,23 @@ export type AreaExitedEvent = PubSubEvent & {
 
 export type GeofenceEvent = AreaEnteredEvent | AreaExitedEvent;
 
-export type DomainEvent = GeofenceEvent;
+/**
+ * A user moved from one of their areas to another, worked out from their
+ * enter and exit events as they arrive (see `AreaMoveTracker`).
+ */
+export type AreaMovedEvent = PubSubEvent & {
+  _type: 'area.moved';
+  userId: string;
+  fromAreaId: string;
+  toAreaId: string;
+  /** When leaving was confirmed (Unix epoch seconds). */
+  leftAt: number;
+  /** When the user entered the area they moved to (Unix epoch seconds). */
+  arrivedAt: number;
+};
+
+export type DomainEvent = GeofenceEvent | AreaMovedEvent;
+
+export function isGeofenceEvent(event: DomainEvent): event is GeofenceEvent {
+  return event._type === 'area.entered' || event._type === 'area.exited';
+}
