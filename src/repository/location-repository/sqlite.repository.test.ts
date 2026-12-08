@@ -80,6 +80,8 @@ test("lists one user's area events newest first, up to the limit", async () => {
     ]);
     expect(await repo.listAreaEvents('u')).toHaveLength(3);
     expect(await repo.listAreaEvents('nobody')).toEqual([]);
+    // Strictly before: the event at 20 itself is left out.
+    expect(await repo.listAreaEvents('u', { before: 20 })).toEqual([event]);
   } finally {
     db.close();
   }

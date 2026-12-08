@@ -14,6 +14,7 @@ import { createAppServer } from '@/infrastructure/http/app-server.ts';
 import {
   mockAreaCategoryRepository,
   mockAreaEventRepository,
+  mockRouteRuleRepository,
   mockAreaRepository,
   mockLogger,
   mockMetricsCollector,
@@ -30,6 +31,7 @@ beforeAll(async () => {
     areaRepo: mockAreaRepository(),
     areaCategories: mockAreaCategoryRepository(),
     areaEvents: mockAreaEventRepository(),
+    routeRules: mockRouteRuleRepository(),
     users: { listUserIds: async () => [] },
     logger: mockLogger(),
     metrics: mockMetricsCollector(),
@@ -455,6 +457,7 @@ describe('responseUserId', () => {
     expect(responseUserId(block('areas-data', '{"userId":"AB","bounds":[1,2,3,4]}'))).toBe('AB');
     expect(responseUserId(block('events-data', '{"userId":"CD"}'))).toBe('CD');
     expect(responseUserId(block('places-data', '{"userId":"EF"}'))).toBe('EF');
+    expect(responseUserId(block('rules-data', '{"userId":"GH"}'))).toBe('GH');
   });
 
   test('a prompt shown before anyone is selected is for no user', () => {

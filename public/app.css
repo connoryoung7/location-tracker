@@ -979,6 +979,122 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* "Notify me" sits under its move, small, so the row still reads as one move. */
+.pico .move-notify {
+  margin: 0 0 var(--space-1) var(--space-3);
+}
+
+.pico .move-notify button {
+  width: auto;
+  margin: 0;
+  padding: 0.15rem var(--space-2);
+  font-size: var(--text-sm);
+}
+
+/* ---------- Route rules ---------- */
+
+.pico .rule-list {
+  margin: 0 0 var(--space-3);
+  padding: 0;
+}
+
+.pico .rule-row {
+  list-style: none;
+  margin: 0 0 var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--move-color);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+}
+
+.pico .rule-row[data-enabled='false'] {
+  border-left-style: dashed;
+}
+
+.pico .rule-row[data-enabled='false'] .rule-summary {
+  color: var(--muted);
+}
+
+.rule-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.rule-name {
+  font-weight: 600;
+}
+
+.rule-off {
+  margin-left: var(--space-1);
+  font-size: var(--text-sm);
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.rule-path {
+  font-size: var(--text-md);
+}
+
+.rule-detail,
+.rule-fired {
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.pico .rule-broken {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-sm);
+  color: var(--event-exited-color);
+}
+
+.pico .rule-actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.pico .rule-actions button {
+  width: auto;
+  margin: 0;
+  padding: 0.15rem var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.pico .rule-edit,
+.pico .rule-add-details {
+  margin: var(--space-2) 0 0;
+}
+
+.pico .rule-edit summary {
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.pico .rule-edit form {
+  margin-top: var(--space-2);
+}
+
+.pico .rule-steps ol {
+  margin: 0 0 var(--space-2);
+  padding-left: var(--space-4);
+}
+
+.pico .rule-steps li {
+  margin: 0;
+}
+
+.pico .rule-steps select {
+  margin-bottom: var(--space-1);
+}
+
+.pico .rule-add-step {
+  width: auto;
+  padding: 0.15rem var(--space-2);
+  font-size: var(--text-sm);
+}
+
 /* ---------- Places visited ---------- */
 
 .pico .places-form {

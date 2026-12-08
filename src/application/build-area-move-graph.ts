@@ -1,6 +1,6 @@
 import type { GeofenceEvent } from '@/domain/events.ts';
 import type { Area, AreaMove, AreaPosition } from '@/domain/types.ts';
-import { AreaMoveTracker } from '@/application/track-area-moves.ts';
+import { AreaMoveTracker, groupEventsByFix } from '@/application/track-area-moves.ts';
 
 /** Every move a user made from one area to another, counted together. */
 export type AreaMoveEdge = {
@@ -56,7 +56,7 @@ export function buildAreaMoveGraph(
 
   const tracker = new AreaMoveTracker();
   const moves: AreaMove[] = [];
-  for (const fix of groupByFix(events)) {
+  for (const fix of groupEventsByFix(events)) {
     for (const move of tracker.applyFix(fix)) {
       if (move.arrivedAt >= since && areasById.has(move.fromAreaId) && areasById.has(move.toAreaId))
         moves.push(move);
@@ -98,22 +98,6 @@ export function buildAreaMoveGraph(
     position,
     recentMoves: recentMoveLimit > 0 ? moves.slice(-recentMoveLimit) : [],
   };
-}
-
-/**
- * The events in time order, one group per location fix. Events of one fix
- * share its `tst`; the repository returns them newest first, so this sorts
- * rather than trusting the order.
- */
-function groupByFix(events: GeofenceEvent[]): GeofenceEvent[][] {
-  const sorted = [...events].sort((a, b) => a.tst - b.tst);
-  const fixes: GeofenceEvent[][] = [];
-  for (const event of sorted) {
-    const current = fixes.at(-1);
-    if (current?.[0]?.tst === event.tst) current.push(event);
-    else fixes.push([event]);
-  }
-  return fixes;
 }
 
 function median(values: number[]): number {

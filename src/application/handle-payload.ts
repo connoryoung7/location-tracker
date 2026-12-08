@@ -1,3 +1,4 @@
+import type { GeofenceEvent } from '@/domain/events.ts';
 import type { OwnTracksPayload } from '@/domain/types.ts';
 import type {
   AreaRepository,
@@ -27,6 +28,8 @@ export interface Deps {
   eventPublisher: EventPublisher;
   areaRepo: AreaRepository;
   metrics: MetricsCollector;
+  /** See `handleLocation`. Left out, moves and route rules are not checked. */
+  areaMoves?: (userId: string, events: GeofenceEvent[]) => Promise<unknown>;
 }
 
 export async function handlePayload(payload: OwnTracksPayload, deps: Deps): Promise<void> {

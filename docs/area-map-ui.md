@@ -26,28 +26,32 @@ config schema up front. The map UI never uses the key itself.
 
 ## Routes
 
-| Route                               | Purpose                                                    |
-| ----------------------------------- | ---------------------------------------------------------- |
-| `GET /?user=`                       | The page shell for one user: sidebar, draw panel, map      |
-| `GET /fragments/areas?userId=`      | HTMX fragment — a user's areas plus their circles          |
-| `GET /fragments/area-list?userId=`  | HTMX fragment — a user's areas as a table for the modal    |
-| `GET /fragments/events?userId=`     | HTMX fragment — a user's latest area events plus points    |
-| `GET /fragments/places?userId=`     | HTMX fragment — places a user stopped at; see below        |
-| `GET /fragments/moves?userId=`      | HTMX fragment — moves between areas, as list and arrows    |
-| `POST /areas`                       | Create an area; the server assigns its `id`                |
-| `PUT /areas/:userId/:areaId`        | Change an area's name and circle; see below                |
-| `PATCH /areas/:userId/:areaId`      | Put an area in a category, or take it out                  |
-| `DELETE /areas/:userId/:areaId`     | Delete an area                                             |
-| `GET /categories?userId=`           | A user's categories, as JSON                               |
-| `POST /categories`                  | Create a category; see [Categories](#categories)           |
-| `PATCH /categories/:userId/:id`     | Rename and/or recolour a category                          |
-| `DELETE /categories/:userId/:id`    | Delete a category; its areas stay, uncategorised           |
-| `GET /users`                        | Known tracker IDs and area owners for the user selector    |
-| `POST /users/recompute`             | Rebuild a user's event history; see below                  |
-| `GET /_health`                      | `200` when both stores answer, `503` otherwise             |
-| `GET /_metrics`                     | Prometheus metrics, same format as the ingestion API       |
-| `/vendor/*`                         | MapLibre and HTMX, served from `node_modules`              |
-| `/static/*`                         | `public/app.js`, its modules, and `public/app.css`         |
+| Route                              | Purpose                                                      |
+| ---------------------------------- | ------------------------------------------------------------ |
+| `GET /?user=`                      | The page shell for one user: sidebar, draw panel, map        |
+| `GET /fragments/areas?userId=`     | HTMX fragment — a user's areas plus their circles            |
+| `GET /fragments/area-list?userId=` | HTMX fragment — a user's areas as a table for the modal      |
+| `GET /fragments/events?userId=`    | HTMX fragment — a user's latest area events plus points      |
+| `GET /fragments/places?userId=`    | HTMX fragment — places a user stopped at; see below          |
+| `GET /fragments/moves?userId=`     | HTMX fragment — moves between areas, as list and arrows      |
+| `GET /fragments/rules?userId=`     | HTMX fragment — route rules; see [Route rules](#route-rules) |
+| `POST /areas`                      | Create an area; the server assigns its `id`                  |
+| `PUT /areas/:userId/:areaId`       | Change an area's name and circle; see below                  |
+| `PATCH /areas/:userId/:areaId`     | Put an area in a category, or take it out                    |
+| `DELETE /areas/:userId/:areaId`    | Delete an area                                               |
+| `GET /categories?userId=`          | A user's categories, as JSON                                 |
+| `POST /categories`                 | Create a category; see [Categories](#categories)             |
+| `PATCH /categories/:userId/:id`    | Rename and/or recolour a category                            |
+| `DELETE /categories/:userId/:id`   | Delete a category; its areas stay, uncategorised             |
+| `POST /rules`                      | Create a route rule                                          |
+| `PATCH /rules/:userId/:ruleId`     | Rename, re-limit, or turn a route rule on or off             |
+| `DELETE /rules/:userId/:ruleId`    | Delete a route rule                                          |
+| `GET /users`                       | Known tracker IDs and area owners for the user selector      |
+| `POST /users/recompute`            | Rebuild a user's event history; see below                    |
+| `GET /_health`                     | `200` when both stores answer, `503` otherwise               |
+| `GET /_metrics`                    | Prometheus metrics, same format as the ingestion API         |
+| `/vendor/*`                        | MapLibre and HTMX, served from `node_modules`                |
+| `/static/*`                        | `public/app.js`, its modules, and `public/app.css`           |
 
 Both area write routes respond with that user's re-rendered areas fragment, so
 the sidebar and the map update from a single round trip and cannot disagree. The
@@ -386,9 +390,17 @@ draft in the New area form for review. See [visited-places.md](visited-places.md
 The Moves between areas panel says where the selected user is now and lists how
 they move from one of their areas to another, busiest first; the map draws each
 move as an arrow between the two areas' centres, thicker the more often it is
-made. It is built from the stored area events, and is the groundwork for
-notifications that depend on where the user has already been. See
+made. It is built from the stored area events. See
 [area-moves.md](area-moves.md).
+
+## Route rules
+
+The Route rules panel sets up notifications for when the selected user goes
+through some of their areas in order, such as Home → Gym → Work, with an optional
+number of stops allowed on the way and an optional time limit. **Notify me** on a
+move sets one up for that move. The panel isn't polled, so a half-filled rule is
+never lost; it reloads when the user changes and when an area is saved or
+deleted. See [route-rules.md](route-rules.md).
 
 ## Recomputing event history
 

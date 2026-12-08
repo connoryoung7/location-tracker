@@ -5,7 +5,12 @@ import { createAppServer } from '@/infrastructure/http/app-server.ts';
 import { runMigrations } from '@/infrastructure/persistence/migrate.ts';
 import { SqliteAreaCategoryRepository } from '@/repository/area-category-repository/sqlite.repository.ts';
 import { SqliteAreaRepository } from '@/repository/area-repository/sqlite.repository.ts';
-import { mockAreaEventRepository, mockLogger, mockMetricsCollector } from '@/test/mocks.ts';
+import {
+  mockAreaEventRepository,
+  mockLogger,
+  mockMetricsCollector,
+  mockRouteRuleRepository,
+} from '@/test/mocks.ts';
 import { buildArea, buildAreaCategory } from '@/test/factories.ts';
 
 // Real SQLite repositories, so ownership checks, case-insensitive names and
@@ -25,6 +30,7 @@ beforeAll(async () => {
     areaRepo: areas,
     areaCategories: categories,
     areaEvents: mockAreaEventRepository(),
+    routeRules: mockRouteRuleRepository(),
     users: { listUserIds: async () => ['AB', 'CD'] },
     logger: mockLogger(),
     metrics: mockMetricsCollector(),

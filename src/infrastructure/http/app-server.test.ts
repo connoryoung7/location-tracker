@@ -6,6 +6,7 @@ import {
   mockAreaCategoryRepository,
   mockAreaEventRepository,
   mockAreaRepository,
+  mockRouteRuleRepository,
 } from '@/test/mocks.ts';
 import { buildArea } from '@/test/factories.ts';
 import type { Server } from 'node:http';
@@ -19,6 +20,7 @@ let baseUrl: string;
 let areaRepo: ReturnType<typeof mockAreaRepository>;
 let areaEvents: ReturnType<typeof mockAreaEventRepository>;
 let areaCategories: ReturnType<typeof mockAreaCategoryRepository>;
+let routeRules: ReturnType<typeof mockRouteRuleRepository>;
 const visitedPlaces = mock(
   async (_userId: string, _range: { from?: number }): Promise<VisitedPlace[]> => [],
 );
@@ -27,11 +29,13 @@ beforeAll(async () => {
   areaRepo = mockAreaRepository();
   areaEvents = mockAreaEventRepository();
   areaCategories = mockAreaCategoryRepository();
+  routeRules = mockRouteRuleRepository();
 
   const deps: AppDeps = {
     areaRepo,
     areaEvents,
     areaCategories,
+    routeRules,
     users: { listUserIds: async () => ['AB', 'CD'] },
     recompute: async () => ({ locations: 10, before: 2, after: 4 }),
     visitedPlaces,
@@ -70,6 +74,7 @@ beforeEach(() => {
   areaRepo.updateArea.mockClear();
   areaRepo.setAreaCategory.mockClear();
   areaCategories = Object.assign(areaCategories, mockAreaCategoryRepository());
+  routeRules = Object.assign(routeRules, mockRouteRuleRepository());
   areaEvents.listAreaEvents.mockReset();
   areaEvents.listAreaEvents.mockImplementation(() => Promise.resolve([]));
   visitedPlaces.mockReset();

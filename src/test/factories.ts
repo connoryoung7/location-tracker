@@ -4,6 +4,7 @@ import type {
   AreaCategory,
   GeocodingResult,
   LocationPayload,
+  RouteRule,
   TransitionPayload,
   WaypointPayload,
 } from '@/domain/types.ts';
@@ -79,6 +80,19 @@ export function buildAreaCategory(overrides?: Partial<AreaCategory>): AreaCatego
     userId: 'AB',
     name: 'Gym',
     color: 'blue',
+    ...overrides,
+  };
+}
+
+export function buildRouteRule(overrides?: Partial<RouteRule>): RouteRule {
+  return {
+    id: 'rule-1',
+    userId: 'AB',
+    name: 'Commute',
+    steps: ['home', 'work'],
+    maxStops: 0,
+    withinSeconds: null,
+    isEnabled: true,
     ...overrides,
   };
 }

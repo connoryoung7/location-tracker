@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { AREA_CATEGORY_COLORS } from '@/domain/types.ts';
+import {
+  AREA_CATEGORY_COLORS,
+  MAX_ROUTE_RULE_STEPS,
+  MAX_ROUTE_RULE_STOPS,
+} from '@/domain/types.ts';
 
 export const LocationPayloadSchema = z.object({
   _type: z.literal('location'),
@@ -244,3 +248,66 @@ export const SetAreaCategorySchema = z.object({
     .union([AreaCategoryIdSchema, z.literal(''), z.null()])
     .transform((categoryId) => categoryId || null),
 });
+
+/** A whole number from JSON or a form field, where a blank field means "not given". */
+function formInteger(min: number, max: number) {
+  return z
+    .union([z.number(), z.string().trim()])
+    .optional()
+    .transform((value) => (value === undefined || value === '' ? undefined : Number(value)))
+    .pipe(z.number().int().min(min).max(max).optional());
+}
+
+const RouteRuleNameSchema = z.string().trim().min(1).max(100);
+
+/**
+ * A rule's areas in order. A form sends one field per step, which arrives as a
+ * string when there is only one; blank steps (an unused select) are dropped.
+ */
+const RouteRuleStepsSchema = z
+  .union([z.string(), z.array(z.string())])
+  .transform((steps) => (Array.isArray(steps) ? steps : [steps]).filter((step) => step !== ''))
+  .pipe(
+    z
+      .array(z.string().max(64))
+      .min(2, 'Choose at least two areas')
+      .max(MAX_ROUTE_RULE_STEPS, `Choose at most ${MAX_ROUTE_RULE_STEPS} areas`),
+  )
+  .refine((steps) => steps.every((step, index) => index === 0 || step !== steps[index - 1]), {
+    message: 'The same area cannot be two steps in a row',
+  });
+
+/** Up to a week, in minutes; blank means no time limit. */
+const RouteRuleWithinMinutesSchema = formInteger(1, 7 * 24 * 60);
+
+/**
+ * A new route rule. `withinMinutes` is turned into seconds by the route; the
+ * steps are checked against the user's areas there too.
+ */
+export const CreateRouteRuleSchema = z.object({
+  userId: z.string().min(1).max(64),
+  name: RouteRuleNameSchema,
+  steps: RouteRuleStepsSchema,
+  maxStops: formInteger(0, MAX_ROUTE_RULE_STOPS).transform((value) => value ?? 0),
+  withinMinutes: RouteRuleWithinMinutesSchema,
+});
+
+/**
+ * A change to a route rule. A blank `withinMinutes` removes the time limit,
+ * so the field is only left alone when it isn't sent at all.
+ */
+export const UpdateRouteRuleSchema = z
+  .object({
+    name: RouteRuleNameSchema.optional(),
+    steps: RouteRuleStepsSchema.optional(),
+    maxStops: formInteger(0, MAX_ROUTE_RULE_STOPS),
+    withinMinutes: RouteRuleWithinMinutesSchema.nullable(),
+    isEnabled: z
+      .union([z.boolean(), z.enum(['true', 'false'])])
+      .transform((value) => value === true || value === 'true')
+      .optional(),
+  })
+  .partial()
+  .refine((changes) => Object.values(changes).some((value) => value !== undefined), {
+    message: 'Change something about the rule',
+  });

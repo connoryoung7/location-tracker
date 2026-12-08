@@ -5,6 +5,7 @@ import { recomputeAreaEvents } from '@/application/recompute-area-events.ts';
 import { loadConfig } from '@/config.ts';
 import { createAppServer } from '@/infrastructure/http/app-server.ts';
 import { createAreaCategoryRepository } from '@/repository/area-category-repository/create-area-category-repository.ts';
+import { createRouteRuleRepository } from '@/repository/route-rule-repository/create-route-rule-repository.ts';
 import { PinoLogger } from '@/infrastructure/logging/pino.logger.ts';
 import { PrometheusMetricsCollector } from '@/infrastructure/metrics/prometheus.metrics.ts';
 import { CachingPlaceFinder } from '@/infrastructure/places/caching.place-finder.ts';
@@ -58,6 +59,8 @@ const app = createAppServer({
   users: repo,
   areaRepo,
   areaEvents: repo,
+  // Rules live in the same store as the areas they go through.
+  routeRules: createRouteRuleRepository(store),
   logger,
   metrics,
   recompute: (userId) =>

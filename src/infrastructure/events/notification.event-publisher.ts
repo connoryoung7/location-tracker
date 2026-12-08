@@ -1,4 +1,4 @@
-import type { DomainEvent } from '@/domain/events.ts';
+import { isGeofenceEvent, type DomainEvent } from '@/domain/events.ts';
 import type { EventPublisher, NotificationSender } from '@/domain/ports.ts';
 
 export class NotificationEventPublisher implements EventPublisher {
@@ -9,6 +9,8 @@ export class NotificationEventPublisher implements EventPublisher {
   }
 
   async publish(event: DomainEvent): Promise<void> {
+    // Moves notify through route rules instead, and only when one matches.
+    if (!isGeofenceEvent(event)) return;
     const areaLabel = event.areaName ?? event.areaId;
     const verb = event._type === 'area.entered' ? 'entered' : 'exited';
     const subject = `${event.userId} ${verb} ${areaLabel}`;

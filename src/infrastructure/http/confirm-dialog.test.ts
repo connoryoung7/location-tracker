@@ -5,6 +5,7 @@ import { createAppServer } from '@/infrastructure/http/app-server.ts';
 import {
   mockAreaCategoryRepository,
   mockAreaEventRepository,
+  mockRouteRuleRepository,
   mockAreaRepository,
   mockLogger,
   mockMetricsCollector,
@@ -19,6 +20,7 @@ beforeAll(async () => {
   const app = createAppServer({
     areaRepo: mockAreaRepository(),
     areaEvents: mockAreaEventRepository(),
+    routeRules: mockRouteRuleRepository(),
     areaCategories: mockAreaCategoryRepository(),
     users: { listUserIds: async () => [] },
     logger: mockLogger(),

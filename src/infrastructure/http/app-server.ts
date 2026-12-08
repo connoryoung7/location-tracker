@@ -31,18 +31,27 @@ import {
 } from '@/application/build-visited-place-view.ts';
 import type { VisitedPlace } from '@/application/infer-visited-places.ts';
 import { pickAreaCategoryColor } from '@/application/pick-area-category-color.ts';
+import { buildRouteRuleView } from '@/application/build-route-rule-view.ts';
+import {
+  renderNotifyMeForm,
+  renderRouteRulesFragment,
+  type RouteRuleDraft,
+} from '@/infrastructure/http/route-rule-fragments.ts';
 import {
   CreateAreaCategorySchema,
   CreateCategorizedAreaSchema,
+  CreateRouteRuleSchema,
   SetAreaCategorySchema,
   UpdateAreaCategorySchema,
   UpdateAreaSchema,
+  UpdateRouteRuleSchema,
 } from '@/domain/schemas.ts';
 import {
   AREA_CATEGORY_COLORS,
   type Area,
   type AreaCategory,
   type AreaCategoryColor,
+  type RouteRule,
 } from '@/domain/types.ts';
 import type {
   AreaCategoryRepository,
@@ -50,6 +59,7 @@ import type {
   AreaRepository,
   Logger,
   MetricsCollector,
+  RouteRuleRepository,
   TrackedUserRepository,
 } from '@/domain/ports.ts';
 
@@ -66,6 +76,7 @@ export interface AppDeps {
   areaRepo: AreaRepository;
   areaCategories: AreaCategoryRepository;
   areaEvents: AreaEventRepository;
+  routeRules: RouteRuleRepository;
   logger: Logger;
   metrics: MetricsCollector;
 }
@@ -456,14 +467,14 @@ function renderMovesData(view: AreaMoveView | null): string {
   return `<script type="application/json" id="moves-data">${escapeJsonForScript(view)}</script>`;
 }
 
-function renderMoveRow(row: AreaMoveRow): string {
+function renderMoveRow(row: AreaMoveRow, userId: string): string {
   return `
       <li class="move-row">
         <button type="button" class="move-locate" data-edge-id="${escapeHtml(row.edgeId)}" data-bounds="${escapeHtml(JSON.stringify(row.bounds))}">
           <span class="move-route">${escapeHtml(row.fromLabel)} <span aria-label="to">→</span> ${escapeHtml(row.toLabel)}</span>
           <span class="move-count">${row.count} ${row.count === 1 ? 'move' : 'moves'}</span>
           <span class="move-detail">${escapeHtml(row.travelLabel)} · last <time datetime="${row.lastArrivedIso}">${escapeHtml(row.lastArrivedLabel)}</time></span>
-        </button>
+        </button>${renderNotifyMeForm({ ...row, userId })}
       </li>`;
 }
 
@@ -472,7 +483,7 @@ function renderMovesFragment(view: AreaMoveView): string {
   const list =
     view.rows.length === 0
       ? '<p class="events-empty">No moves between areas in this period.</p>'
-      : `<ol class="move-list">${view.rows.map(renderMoveRow).join('')}</ol>`;
+      : `<ol class="move-list">${view.rows.map((row) => renderMoveRow(row, view.userId)).join('')}</ol>`;
   const recent =
     view.recentMoves.length === 0
       ? ''
@@ -743,6 +754,23 @@ function renderPage(selectedUserId?: string): string {
         ></div>
       </section>
 
+      <!--
+        Not polled: a poll would throw away a half-filled new rule. It reloads
+        when the user changes, and after a rule or an area changes.
+      -->
+      <section class="panel" id="rules-panel" aria-labelledby="rules-heading">
+        <h2 id="rules-heading">Route rules</h2>
+        <p class="panel-hint">Get a notification when this user goes through some of their areas in order. For now, notifications go to the server log.</p>
+        <div
+          id="rules"
+          hx-get="/fragments/rules"
+          hx-include="#user-scope"
+          hx-trigger="load, change from:#user-scope, refresh"
+          hx-sync="this:replace"
+          hx-swap="innerHTML"
+        ></div>
+      </section>
+
       <section class="panel" aria-labelledby="recompute-heading">
         <h2 id="recompute-heading">Event history</h2>
         <p class="panel-hint">Rebuild this user's entry and exit events from their stored locations and their current areas.</p>
@@ -799,6 +827,41 @@ function wantsJson(req: express.Request): boolean {
 
 function nameTakenMessage(name: string): string {
   return `There's already a category called "${name}".`;
+}
+
+/** What a new-rule form sent, to fill it back in if it is rejected. */
+function ruleDraftOf(body: unknown): RouteRuleDraft {
+  const fields = (body ?? {}) as Record<string, unknown>;
+  const text = (value: unknown) => (typeof value === 'string' ? value : undefined);
+  const steps = fields.steps;
+  return {
+    name: text(fields.name) ?? '',
+    steps: Array.isArray(steps)
+      ? steps.filter((step) => typeof step === 'string')
+      : [text(steps) ?? ''],
+    maxStops: text(fields.maxStops),
+    withinMinutes: text(fields.withinMinutes),
+  };
+}
+
+/** Why a rule's steps can't be used, or undefined if every step is one of the user's areas. */
+function checkRuleSteps(steps: string[], areas: Area[]): string | undefined {
+  const areaIds = new Set(areas.map((area) => area.id));
+  return steps.every((step) => areaIds.has(step))
+    ? undefined
+    : "Choose areas from this user's list. One may have just been deleted.";
+}
+
+function isSameRoute(
+  rule: RouteRule,
+  other: Omit<RouteRule, 'id' | 'userId' | 'name' | 'isEnabled'>,
+) {
+  return (
+    rule.steps.length === other.steps.length &&
+    rule.steps.every((step, index) => step === other.steps[index]) &&
+    rule.maxStops === other.maxStops &&
+    rule.withinSeconds === other.withinSeconds
+  );
 }
 
 export function createAppServer(deps: AppDeps) {
@@ -1085,6 +1148,192 @@ export function createAppServer(deps: AppDeps) {
         );
     }
   });
+
+  app.get('/fragments/rules', async (req, res) => {
+    const user = parseUserId(req.query.userId);
+    if (user.kind === 'missing') {
+      res
+        .type('html')
+        .send('<p class="events-empty">Select a user above to see their route rules.</p>');
+      return;
+    }
+    if (user.kind === 'invalid') {
+      res.status(422).type('html').send(renderUserError());
+      return;
+    }
+    await sendRulesFragment(req, res, user.userId);
+  });
+
+  app.post('/rules', async (req, res) => {
+    const user = parseUserId(req.body?.userId);
+    const draft = ruleDraftOf(req.body);
+    const result = CreateRouteRuleSchema.safeParse(req.body ?? {});
+    if (!result.success) {
+      await sendRuleRejection(req, res, user, 422, describeIssues(result.error.issues), draft);
+      return;
+    }
+
+    const { userId, name, steps, maxStops, withinMinutes } = result.data;
+    const withinSeconds = withinMinutes === undefined ? null : withinMinutes * 60;
+    try {
+      const [areas, rules] = await Promise.all([
+        deps.areaRepo.listAreas(userId),
+        deps.routeRules.listRules(userId),
+      ]);
+      const problem = checkRuleSteps(steps, areas);
+      if (problem) {
+        await sendRuleRejection(req, res, user, 422, problem, draft);
+        return;
+      }
+      const existing = rules.find((rule) => isSameRoute(rule, { steps, maxStops, withinSeconds }));
+      if (existing) {
+        const message = `There's already a rule for this route: "${existing.name}".`;
+        await sendRuleRejection(req, res, user, 409, message, draft);
+        return;
+      }
+
+      const id = randomUUID();
+      await deps.routeRules.addRule({
+        id,
+        userId,
+        name,
+        steps,
+        maxStops,
+        withinSeconds,
+        isEnabled: true,
+      });
+      if (wantsJson(req)) {
+        res.status(201).json({ id });
+        return;
+      }
+      await sendRulesFragment(req, res, userId);
+    } catch (error) {
+      deps.logger.error('Failed to create a route rule', error);
+      sendRulesFailure(req, res);
+    }
+  });
+
+  app.patch('/rules/:userId/:ruleId', async (req, res) => {
+    const user = parseUserId(req.params.userId);
+    const body = req.body ?? {};
+    const result = UpdateRouteRuleSchema.safeParse(body);
+    if (user.kind !== 'valid' || !result.success) {
+      const message = result.success ? 'Unknown user.' : describeIssues(result.error.issues);
+      await sendRuleRejection(req, res, user, 422, message);
+      return;
+    }
+
+    const { withinMinutes, ...rest } = result.data;
+    // Only what was sent changes. A sent but blank time limit removes it.
+    const changes: Partial<Omit<RouteRule, 'id' | 'userId'>> = Object.fromEntries(
+      Object.entries(rest).filter(([, value]) => value !== undefined),
+    );
+    if (Object.hasOwn(body, 'withinMinutes')) {
+      changes.withinSeconds = withinMinutes == null ? null : withinMinutes * 60;
+    }
+
+    try {
+      if (changes.steps) {
+        const problem = checkRuleSteps(changes.steps, await deps.areaRepo.listAreas(user.userId));
+        if (problem) {
+          await sendRuleRejection(req, res, user, 422, problem);
+          return;
+        }
+      }
+      if (!(await deps.routeRules.updateRule(user.userId, req.params.ruleId, changes))) {
+        await sendRuleRejection(req, res, user, 404, 'That rule no longer exists.');
+        return;
+      }
+      if (wantsJson(req)) {
+        res.json(await deps.routeRules.getRule(user.userId, req.params.ruleId));
+        return;
+      }
+      await sendRulesFragment(req, res, user.userId);
+    } catch (error) {
+      deps.logger.error('Failed to update a route rule', error);
+      sendRulesFailure(req, res);
+    }
+  });
+
+  app.delete('/rules/:userId/:ruleId', async (req, res) => {
+    const user = parseUserId(req.params.userId);
+    if (user.kind !== 'valid') {
+      await sendRuleRejection(req, res, user, 422, 'Unknown user.');
+      return;
+    }
+
+    try {
+      const isRemoved = await deps.routeRules.removeRule(user.userId, req.params.ruleId);
+      if (wantsJson(req)) {
+        res.status(isRemoved ? 204 : 404).end();
+        return;
+      }
+      // Deleting one that is already gone needs no error: the list shows it's gone.
+      await sendRulesFragment(req, res, user.userId);
+    } catch (error) {
+      deps.logger.error('Failed to delete a route rule', error);
+      sendRulesFailure(req, res);
+    }
+  });
+
+  /** The Route rules panel for one user, in the viewer's time zone if the request sent it. */
+  async function sendRulesFragment(
+    req: express.Request,
+    res: express.Response,
+    userId: string,
+    options: { status?: number; error?: string; draft?: RouteRuleDraft } = {},
+  ): Promise<void> {
+    try {
+      const [rules, firings, areas] = await Promise.all([
+        deps.routeRules.listRules(userId),
+        deps.routeRules.listLatestFirings(userId),
+        deps.areaRepo.listAreas(userId),
+      ]);
+      const tz = req.query.tz ?? req.body?.tz;
+      const timeZone = typeof tz === 'string' ? tz : undefined;
+      const view = buildRouteRuleView(userId, rules, firings, areas, { timeZone });
+      res
+        .status(options.status ?? 200)
+        .type('html')
+        .send(renderRouteRulesFragment(view, options));
+    } catch (error) {
+      deps.logger.error('Failed to load route rules', error);
+      sendRulesFailure(req, res);
+    }
+  }
+
+  /**
+   * A rule change that can't be made. JSON callers get the conventional status;
+   * the page gets 422 (the only client error its htmx config swaps in) with the
+   * panel re-rendered, the reason above it, and a rejected new rule filled back in.
+   */
+  async function sendRuleRejection(
+    req: express.Request,
+    res: express.Response,
+    user: UserIdParam,
+    status: number,
+    message: string,
+    draft?: RouteRuleDraft,
+  ): Promise<void> {
+    if (wantsJson(req) || user.kind !== 'valid') {
+      res.status(status).json({ error: message });
+      return;
+    }
+    await sendRulesFragment(req, res, user.userId, { status: 422, error: message, draft });
+  }
+
+  function sendRulesFailure(req: express.Request, res: express.Response): void {
+    if (wantsJson(req)) {
+      res.status(503).json({ error: 'Could not reach the rule store. Please retry.' });
+      return;
+    }
+    res
+      .status(503)
+      .type('html')
+      .send(
+        '<p class="notice legend-error" data-tone="error" role="alert">Could not reach the rule store. Please retry.</p>',
+      );
+  }
 
   app.get('/users', async (_req, res) => {
     try {

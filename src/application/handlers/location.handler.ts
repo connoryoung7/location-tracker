@@ -1,3 +1,4 @@
+import type { GeofenceEvent } from '@/domain/events.ts';
 import type { LocationPayload } from '@/domain/types.ts';
 import type {
   EventPublisher,
@@ -19,6 +20,12 @@ export async function handleLocation(
     reverseGeocoder: Geocoder;
     geofence: GeofenceEvaluator;
     eventPublisher: EventPublisher;
+    /**
+     * Works out the moves between areas a fix's events complete and checks the
+     * user's route rules against them. Called inside the user's lock, after
+     * the events are published, and only for a fix that has events.
+     */
+    areaMoves?: (userId: string, events: GeofenceEvent[]) => Promise<unknown>;
   },
 ): Promise<void> {
   deps.logger.info(`Location received for tid=${payload.tid}`);
@@ -53,6 +60,12 @@ export async function handleLocation(
       );
       for (const event of events) {
         await deps.eventPublisher.publish(event);
+      }
+      if (events.length === 0 || !deps.areaMoves) return;
+      try {
+        await deps.areaMoves(payload.tid, events);
+      } catch (err) {
+        deps.logger.error(`Checking moves and route rules failed: ${err}`);
       }
     } catch (err) {
       deps.logger.error(`Geofence evaluation failed: ${err}`);

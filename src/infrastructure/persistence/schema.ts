@@ -1,5 +1,13 @@
 import { sql } from 'drizzle-orm';
-import { index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import {
+  index,
+  integer,
+  primaryKey,
+  real,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from 'drizzle-orm/sqlite-core';
 
 export const locations = sqliteTable('locations', {
   id: integer('id').primaryKey({ autoIncrement: true }),
@@ -127,4 +135,44 @@ export const area_events = sqliteTable(
   },
   // The events panel reads one user's newest events.
   (table) => [index('area_events_user_id_tst_idx').on(table.user_id, table.tst)],
+);
+
+/**
+ * Notifications that fire when a user goes through some of their areas in
+ * order. `steps` is a JSON array of area IDs.
+ */
+export const route_rules = sqliteTable(
+  'route_rules',
+  {
+    id: text('id').primaryKey(),
+    user_id: text('user_id').notNull(),
+    name: text('name').notNull(),
+    steps: text('steps').notNull(),
+    max_stops: integer('max_stops').notNull().default(0),
+    within_seconds: integer('within_seconds'),
+    is_enabled: integer('is_enabled').notNull().default(1),
+    created_at: text('created_at').default(sql`(datetime('now'))`),
+    updated_at: text('updated_at').default(sql`(datetime('now'))`),
+  },
+  (table) => [index('route_rules_user_id_idx').on(table.user_id)],
+);
+
+/**
+ * Each time a route rule fired. The key is the rule and the arrival that
+ * completed it, so the same fix handled twice can only notify once.
+ */
+export const route_rule_firings = sqliteTable(
+  'route_rule_firings',
+  {
+    rule_id: text('rule_id')
+      .notNull()
+      .references(() => route_rules.id, { onDelete: 'cascade' }),
+    user_id: text('user_id').notNull(),
+    arrived_at: integer('arrived_at').notNull(),
+    fired_at: integer('fired_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.rule_id, table.arrived_at] }),
+    index('route_rule_firings_user_id_idx').on(table.user_id),
+  ],
 );

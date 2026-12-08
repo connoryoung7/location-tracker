@@ -106,21 +106,7 @@ export function buildAreaMoveView(
   options: AreaMoveViewOptions = {},
 ): AreaMoveView {
   const timeZone = resolveTimeZone(options.timeZone);
-  // Two formats joined by hand: how one format joins a date to a time varies
-  // between ICU versions (`Nov 14, 5:13 PM` or `Nov 14 at 5:13 PM`).
-  const dateFormat = new Intl.DateTimeFormat(LOCALE, {
-    timeZone,
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-  });
-  const timeFormat = new Intl.DateTimeFormat(LOCALE, {
-    timeZone,
-    hour: 'numeric',
-    minute: '2-digit',
-  });
-  const formatMoment = (tst: number) =>
-    `${dateFormat.format(tst * 1000)}, ${timeFormat.format(tst * 1000)}`;
+  const formatMoment = createMomentFormatter(timeZone);
 
   const areasById = new Map(
     [...graph.nodes, ...(options.areas ?? [])].map((area) => [area.id, area]),
@@ -208,6 +194,28 @@ function describePosition(
     case 'unknown':
       return { kind: 'unknown', summary: 'No area events yet, so no known position.' };
   }
+}
+
+/**
+ * Formats a time (Unix epoch seconds) as `Tue, Nov 14, 5:13 PM` in `timeZone`,
+ * or in UTC if it is missing or unknown.
+ */
+export function createMomentFormatter(timeZone: string | undefined): (tst: number) => string {
+  const zone = resolveTimeZone(timeZone);
+  // Two formats joined by hand: how one format joins a date to a time varies
+  // between ICU versions (`Nov 14, 5:13 PM` or `Nov 14 at 5:13 PM`).
+  const dateFormat = new Intl.DateTimeFormat(LOCALE, {
+    timeZone: zone,
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  });
+  const timeFormat = new Intl.DateTimeFormat(LOCALE, {
+    timeZone: zone,
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+  return (tst) => `${dateFormat.format(tst * 1000)}, ${timeFormat.format(tst * 1000)}`;
 }
 
 /** `under a minute`, `25 min`, `2 h 5 min`. */

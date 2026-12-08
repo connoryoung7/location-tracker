@@ -202,14 +202,17 @@ export class SqliteLocationRepository
 
   async listAreaEvents(
     userId: string,
-    { limit = DEFAULT_AREA_EVENT_LIMIT }: { limit?: number } = {},
+    {
+      limit = DEFAULT_AREA_EVENT_LIMIT,
+      before = Number.MAX_SAFE_INTEGER,
+    }: { limit?: number; before?: number } = {},
   ): Promise<GeofenceEvent[]> {
     const rows = this.db
       .query(
         `SELECT type, user_id, area_id, area_name, lat, lon, tst FROM area_events
-         WHERE user_id = ? ORDER BY tst DESC, id DESC LIMIT ?`,
+         WHERE user_id = ? AND tst < ? ORDER BY tst DESC, id DESC LIMIT ?`,
       )
-      .all(userId, limit) as AreaEventRow[];
+      .all(userId, before, limit) as AreaEventRow[];
     return rows.map(toGeofenceEvent);
   }
 

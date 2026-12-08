@@ -20,7 +20,15 @@ import { DbEventPublisher } from '@/infrastructure/events/db.event-publisher.ts'
 import { NotificationEventPublisher } from '@/infrastructure/events/notification.event-publisher.ts';
 import { CompositeEventPublisher } from '@/infrastructure/events/composite.event-publisher.ts';
 import { LogNotificationSender } from '@/infrastructure/notifications/log.notification-sender.ts';
-import type { LocationRepository } from '@/domain/ports.ts';
+import { handleAreaMoves } from '@/application/handle-area-moves.ts';
+import type {
+  AreaEventRepository,
+  AreaRepository,
+  EventPublisher,
+  LocationRepository,
+} from '@/domain/ports.ts';
+import type { AreaStore } from '@/repository/area-repository/create-area-repository.ts';
+import { createRouteRuleRepository } from '@/repository/route-rule-repository/create-route-rule-repository.ts';
 import type { SyncingAreaRepository } from '@/repository/area-repository/syncing.repository.ts';
 
 const config = loadConfig();
@@ -47,6 +55,25 @@ function buildEventPublisher(repo: LocationRepository) {
   );
 }
 
+/** Works out each fix's moves between areas and checks the user's route rules. */
+function buildAreaMoves(
+  store: AreaStore,
+  areaEvents: AreaEventRepository,
+  areaRepo: AreaRepository,
+  eventPublisher: EventPublisher,
+): Deps['areaMoves'] {
+  const routeRules = createRouteRuleRepository(store);
+  return (userId, events) =>
+    handleAreaMoves(userId, events, {
+      areaEvents,
+      areaRepo,
+      routeRules,
+      eventPublisher,
+      notificationSender,
+      logger,
+    });
+}
+
 let deps: Deps;
 let areaRepo: SyncingAreaRepository;
 
@@ -64,7 +91,9 @@ if (config.postgresPassword !== undefined) {
   const repo = new PostgresLocationRepository(sql);
   await repo.migrate();
   // Reuses the connection above rather than opening a second pool.
-  areaRepo = createAreaRepository({ kind: 'postgres', sql }, redis, logger);
+  const store: AreaStore = { kind: 'postgres', sql };
+  areaRepo = createAreaRepository(store, redis, logger);
+  const eventPublisher = buildEventPublisher(repo);
   deps = {
     repo,
     userLock: repo,
@@ -73,15 +102,18 @@ if (config.postgresPassword !== undefined) {
     decryptor,
     reverseGeocoder,
     geofence,
-    eventPublisher: buildEventPublisher(repo),
+    eventPublisher,
     areaRepo,
     metrics,
+    areaMoves: buildAreaMoves(store, repo, areaRepo, eventPublisher),
   };
 } else {
   const db = new Database(config.dbPath, { create: true });
   runMigrations(db);
   const repo = new SqliteLocationRepository(db);
-  areaRepo = createAreaRepository({ kind: 'sqlite', db }, redis, logger);
+  const store: AreaStore = { kind: 'sqlite', db };
+  areaRepo = createAreaRepository(store, redis, logger);
+  const eventPublisher = buildEventPublisher(repo);
   deps = {
     repo,
     userLock: repo,
@@ -90,9 +122,10 @@ if (config.postgresPassword !== undefined) {
     decryptor,
     reverseGeocoder,
     geofence,
-    eventPublisher: buildEventPublisher(repo),
+    eventPublisher,
     areaRepo,
     metrics,
+    areaMoves: buildAreaMoves(store, repo, areaRepo, eventPublisher),
   };
 }
 
