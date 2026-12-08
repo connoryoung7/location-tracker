@@ -19,6 +19,9 @@ describe('loadConfig', () => {
     'REDIS_URL',
     'GEOFENCE_EXIT_THRESHOLD_SECONDS',
     'OVERPASS_URL',
+    'NTFY_URL',
+    'NTFY_TOPIC',
+    'NTFY_TOKEN',
   ] as const;
 
   beforeEach(() => {
@@ -57,6 +60,7 @@ describe('loadConfig', () => {
     expect(config.redisUrl).toBe('redis://localhost:6379');
     expect(config.geofenceExitThresholdSeconds).toBe(60);
     expect(config.overpassUrl).toBe('https://overpass-api.de/api/interpreter');
+    expect(config.ntfy).toBeUndefined();
   });
 
   test('returns custom values from env vars', () => {
@@ -96,6 +100,55 @@ describe('loadConfig', () => {
   test('an empty OVERPASS_URL turns nearby-place lookups off', () => {
     process.env.OVERPASS_URL = '  ';
     expect(loadConfig().overpassUrl).toBeUndefined();
+  });
+
+  describe('ntfy', () => {
+    test('is on with the default server once a topic is set', () => {
+      process.env.NTFY_TOPIC = ' route-rules_8f3a ';
+      expect(loadConfig().ntfy).toEqual({
+        url: 'https://ntfy.sh',
+        topic: 'route-rules_8f3a',
+        token: undefined,
+      });
+    });
+
+    test('takes a custom server and a token', () => {
+      process.env.NTFY_URL = 'http://ntfy.internal:8080/';
+      process.env.NTFY_TOPIC = 'alerts';
+      process.env.NTFY_TOKEN = 'tk_secret';
+      expect(loadConfig().ntfy).toEqual({
+        url: 'http://ntfy.internal:8080/',
+        topic: 'alerts',
+        token: 'tk_secret',
+      });
+    });
+
+    test('a blank topic turns it off, whatever else is set', () => {
+      process.env.NTFY_URL = 'https://ntfy.example';
+      process.env.NTFY_TOPIC = '  ';
+      process.env.NTFY_TOKEN = 'tk_secret';
+      expect(loadConfig().ntfy).toBeUndefined();
+    });
+
+    test('a blank token means no token', () => {
+      process.env.NTFY_TOPIC = 'alerts';
+      process.env.NTFY_TOKEN = ' ';
+      expect(loadConfig().ntfy?.token).toBeUndefined();
+    });
+
+    for (const topic of ['has space', 'slash/topic', 'émoji', 'a'.repeat(65)]) {
+      test(`throws for the topic ${JSON.stringify(topic)}`, () => {
+        process.env.NTFY_TOPIC = topic;
+        expect(() => loadConfig()).toThrow('NTFY_TOPIC');
+      });
+    }
+
+    for (const url of ['', 'ntfy.sh', 'ftp://ntfy.sh', 'not a url']) {
+      test(`throws for the server ${JSON.stringify(url)}`, () => {
+        process.env.NTFY_URL = url;
+        expect(() => loadConfig()).toThrow('NTFY_URL');
+      });
+    }
   });
 
   test('throws when ENCRYPTION_KEY is missing', () => {

@@ -74,7 +74,12 @@ export async function handleAreaMoves(
   for (const move of newMoves) {
     moves.push(move);
     for (const match of findCompletedRouteRules(rules, moves, areaIds)) {
-      await notify(userId, match, areas, deps);
+      // One rule's failure must not keep the others this fix completes from notifying.
+      try {
+        await notify(userId, match, areas, deps);
+      } catch (err) {
+        deps.logger.error(`Notifying route rule "${match.rule.name}" failed: ${err}`);
+      }
     }
   }
   return newMoves;

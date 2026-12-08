@@ -182,9 +182,9 @@ Following existing naming (`kebab.role.ts`, `class QualifierRole`):
 
 - Use **`Bun.redis` / `Bun.RedisClient`** and issue GEO/EVAL/PUBLISH via the
   client's generic `.send(command, args)` (CLAUDE.md: `Bun.redis`, not `ioredis`).
-- `LogNotificationSender` is the initial concrete `NotificationSender` (there's no
-  email/push channel today); it's the seam where a real push/email/MQTT sender
-  drops in later.
+- `LogNotificationSender` is the `NotificationSender` for enter and exit events;
+  they are only logged. Route rules can push through `NtfyNotificationSender`
+  instead (see [route rules](route-rules.md#getting-notifications-on-your-phone)).
 - `CompositeEventPublisher` wraps each sink in its own `try/catch` so one failing
   sink (e.g. Redis down) never blocks the others or the request.
 

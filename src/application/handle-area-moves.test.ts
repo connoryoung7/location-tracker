@@ -4,6 +4,7 @@ import { buildAreaMoveGraph } from '@/application/build-area-move-graph.ts';
 import { handleAreaMoves, type HandleAreaMovesDeps } from '@/application/handle-area-moves.ts';
 import type { GeofenceEvent } from '@/domain/events.ts';
 import type { AreaMove } from '@/domain/types.ts';
+import { NtfyNotificationSender } from '@/infrastructure/notifications/ntfy.notification-sender.ts';
 import { runMigrations } from '@/infrastructure/persistence/migrate.ts';
 import { SqliteLocationRepository } from '@/repository/location-repository/sqlite.repository.ts';
 import { SqliteRouteRuleRepository } from '@/repository/route-rule-repository/sqlite.repository.ts';
@@ -124,6 +125,56 @@ describe('handleAreaMoves', () => {
     await handleAreaMoves('AB', arrival, deps);
 
     expect(deps.notificationSender.sendNotification).toHaveBeenCalledTimes(1);
+  });
+
+  test('the same fix handled twice pushes to ntfy once', async () => {
+    const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
+    try {
+      const ntfyDeps: HandleAreaMovesDeps = {
+        ...deps,
+        notificationSender: new NtfyNotificationSender(
+          { url: 'https://ntfy.example', topic: 'alerts' },
+          deps.logger,
+        ),
+      };
+      await routeRules.addRule(buildRouteRule({ steps: ['home', 'work'] }));
+      await ingest(fix(100, ['entered', 'home']));
+      await ingest(fix(200, ['exited', 'home']));
+      const arrival = fix(300, ['entered', 'work']);
+      for (const event of arrival) locations.saveAreaEvent(event);
+
+      await handleAreaMoves('AB', arrival, ntfyDeps);
+      await handleAreaMoves('AB', arrival, ntfyDeps);
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const body = JSON.parse(String(fetchSpy.mock.calls[0]![1]?.body));
+      expect(body.title).toBe('AB went Home → Work');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test('a sender that throws for one rule still lets the next rule notify', async () => {
+    await routeRules.addRule(
+      buildRouteRule({ id: 'short', name: 'Short', steps: ['gym', 'work'] }),
+    );
+    await routeRules.addRule(
+      buildRouteRule({ id: 'long', name: 'Long', steps: ['home', 'gym', 'work'] }),
+    );
+    deps.notificationSender.sendNotification.mockImplementationOnce(() =>
+      Promise.reject(new Error('ntfy is down')),
+    );
+
+    await ingest(fix(100, ['entered', 'home']));
+    await ingest(fix(200, ['exited', 'home']));
+    await ingest(fix(300, ['entered', 'gym']));
+    await ingest(fix(400, ['exited', 'gym']));
+    await ingest(fix(500, ['entered', 'work']));
+
+    expect(deps.notificationSender.sendNotification).toHaveBeenCalledTimes(2);
+    expect(deps.logger.error).toHaveBeenCalledTimes(1);
+    // Both firings are recorded, so the failed one is not sent again later.
+    expect(await routeRules.listLatestFirings('AB')).toHaveLength(2);
   });
 
   test('does not fire for a nested container, a disabled rule or a deleted area', async () => {

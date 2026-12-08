@@ -4,8 +4,9 @@ A **route rule** sends a notification when a user goes through some of their
 saved areas in order: "Home → Work", or "Home → Gym → Work". It fires on arriving
 at the last area, as the location that confirms the arrival comes in.
 
-For now, notifications go through `LogNotificationSender`, which writes them to the
-server log. A real channel (email, push, ntfy) is a `NotificationSender` away.
+Notifications are pushed to a phone with [ntfy](https://ntfy.sh) when it is set
+up (see [Getting notifications on your phone](#getting-notifications-on-your-phone)),
+and otherwise only written to the server log.
 
 ## Setting one up
 
@@ -22,6 +23,38 @@ its path, its limits and when it last fired. From there:
 
 A rule can't be added twice for the same path and limits. A rule through an area
 that has since been deleted stays listed, marked as unable to fire.
+
+## Getting notifications on your phone
+
+Route rules push through [ntfy](https://ntfy.sh): the server posts each firing to
+a topic, and the ntfy app on your phone, subscribed to that topic, shows it.
+
+1. Install the ntfy app ([Android](https://play.google.com/store/apps/details?id=io.heckel.ntfy),
+   [iOS](https://apps.apple.com/app/ntfy/id1625396347)) and subscribe to a topic.
+2. Set the same topic on the server and restart it:
+
+| Variable     | Default           | Meaning                                                    |
+| ------------ | ----------------- | ---------------------------------------------------------- |
+| `NTFY_TOPIC` | blank (off)       | The topic to publish to: 1 to 64 letters, digits, `_`, `-` |
+| `NTFY_URL`   | `https://ntfy.sh` | The ntfy server, for a self-hosted one                     |
+| `NTFY_TOKEN` | blank             | An access token, sent as `Authorization: Bearer …`         |
+
+The startup log says whether route rules push to ntfy. A firing arrives as, for
+example, "📍 AB went Pickleball → Home", with the rule's name, the stops and the
+arrival time (in UTC) below.
+
+**Keep the topic private.** On the public ntfy.sh server a topic is open to anyone
+who knows its name, and these messages say where a person is. Use a long random
+topic name, a self-hosted server, or an
+[access-controlled topic](https://docs.ntfy.sh/config/#access-control) with
+`NTFY_TOKEN`. The server never logs the topic or the token.
+
+Only route rules push. Entering or leaving an area is still only logged.
+
+**A failed push is dropped, not retried.** Each send gives up after 5 seconds, so
+a slow ntfy server can't hold up location tracking, and a rejected or failed
+send is logged once. The firing was already recorded, so it is not sent again
+later, and the other rules the same location completed still send.
 
 ## When a rule fires
 
@@ -75,6 +108,7 @@ location fix ──► handleLocation (inside the user's lock)
                     │ for each enabled rule whose areas all still exist
                     ▼
                  recordFiring (rule, arrival) ──new──► NotificationSender
+                                                          (ntfy, or the log)
 ```
 
 Nothing about a rule's progress is stored. Where the user was is rebuilt from
