@@ -35,6 +35,7 @@ config schema up front. The map UI never uses the key itself.
 | `GET /fragments/places?userId=`    | HTMX fragment — places a user stopped at; see below          |
 | `GET /fragments/moves?userId=`     | HTMX fragment — moves between areas, as list and arrows      |
 | `GET /fragments/rules?userId=`     | HTMX fragment — route rules; see [Route rules](#route-rules) |
+| `GET /fragments/timeline?userId=`  | HTMX fragment — one day's stops, trips and routes            |
 | `POST /areas`                      | Create an area; the server assigns its `id`                  |
 | `PUT /areas/:userId/:areaId`       | Change an area's name and circle; see below                  |
 | `PATCH /areas/:userId/:areaId`     | Put an area in a category, or take it out                    |
@@ -401,6 +402,14 @@ number of stops allowed on the way and an optional time limit. **Notify me** on 
 move sets one up for that move. The panel isn't polled, so a half-filled rule is
 never lost; it reloads when the user changes and when an area is saved or
 deleted. See [route-rules.md](route-rules.md).
+
+## Day timeline
+
+The Day timeline panel shows one of the selected user's days, today by default:
+each stop, named as in Places visited, and the trips between them, with each
+trip's route drawn on the map (dashed when it is a straight-line guess). Click a
+row to frame it, or drag **Play back the day** to move a marker through the day.
+Changing the user clears it. See [day-timeline.md](day-timeline.md).
 
 ## Recomputing event history
 
