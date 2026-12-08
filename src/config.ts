@@ -10,6 +10,20 @@ function encryptionKeyByteLength(encryptionKey: string): number | undefined {
   }
 }
 
+/** The characters ntfy accepts in a topic name. */
+const NTFY_TOPIC_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+function isHttpUrl(url: string): boolean {
+  if (!URL.canParse(url)) return false;
+  const { protocol } = new URL(url);
+  return protocol === 'http:' || protocol === 'https:';
+}
+
+/** Trims a value and treats blank as unset. */
+function blankToUndefined(value: string | undefined): string | undefined {
+  return value?.trim() || undefined;
+}
+
 const ConfigSchema = z.object({
   NODE_ENV: z.enum(['production', 'development']).default('development'),
   PORT: z.coerce
@@ -44,6 +58,20 @@ const ConfigSchema = z.object({
     .string()
     .default('https://overpass-api.de/api/interpreter')
     .transform((url) => url.trim() || undefined),
+  // ntfy push notifications for route rules. A blank topic turns them off.
+  NTFY_URL: z
+    .string()
+    .trim()
+    .default('https://ntfy.sh')
+    .refine(isHttpUrl, { message: 'NTFY_URL must be an http(s) URL' }),
+  NTFY_TOPIC: z
+    .string()
+    .optional()
+    .transform(blankToUndefined)
+    .refine((topic) => topic === undefined || NTFY_TOPIC_PATTERN.test(topic), {
+      message: 'NTFY_TOPIC must be 1 to 64 letters, digits, underscores or hyphens',
+    }),
+  NTFY_TOKEN: z.string().optional().transform(blankToUndefined),
 });
 
 export type Config = {
@@ -62,6 +90,16 @@ export type Config = {
   geofenceExitThresholdSeconds: number;
   /** Where visited places are looked up; undefined when lookups are turned off. */
   overpassUrl?: string;
+  /** Where route rule notifications are pushed; undefined when ntfy is turned off. */
+  ntfy?: NtfyConfig;
+};
+
+export type NtfyConfig = {
+  /** The ntfy server, such as `https://ntfy.sh`. */
+  url: string;
+  topic: string;
+  /** An access token, sent as a bearer token; undefined for an open topic. */
+  token?: string;
 };
 
 export function loadConfig(): Config {
@@ -80,6 +118,9 @@ export function loadConfig(): Config {
     REDIS_URL,
     GEOFENCE_EXIT_THRESHOLD_SECONDS,
     OVERPASS_URL,
+    NTFY_URL,
+    NTFY_TOPIC,
+    NTFY_TOKEN,
   } = process.env;
   const env = ConfigSchema.parse({
     NODE_ENV,
@@ -96,6 +137,9 @@ export function loadConfig(): Config {
     REDIS_URL,
     GEOFENCE_EXIT_THRESHOLD_SECONDS,
     OVERPASS_URL,
+    NTFY_URL,
+    NTFY_TOPIC,
+    NTFY_TOKEN,
   });
   return {
     nodeEnv: env.NODE_ENV,
@@ -112,5 +156,9 @@ export function loadConfig(): Config {
     redisUrl: env.REDIS_URL,
     geofenceExitThresholdSeconds: env.GEOFENCE_EXIT_THRESHOLD_SECONDS,
     overpassUrl: env.OVERPASS_URL,
+    ntfy:
+      env.NTFY_TOPIC === undefined
+        ? undefined
+        : { url: env.NTFY_URL, topic: env.NTFY_TOPIC, token: env.NTFY_TOKEN },
   };
 }

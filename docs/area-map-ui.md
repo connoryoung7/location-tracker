@@ -358,8 +358,8 @@ had when the event happened, and is shown only when the area has since been
 deleted, falling back to the area ID for events stored with no name. If the areas
 can't be loaded, the events are still listed, under their stored names.
 
-Push notifications are sent as each event happens, so they carry the name the
-area had at that moment.
+Notifications are sent as each event happens, so they carry the name the area
+had at that moment.
 
 ### Grouped by day
 

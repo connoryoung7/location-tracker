@@ -20,12 +20,14 @@ import { DbEventPublisher } from '@/infrastructure/events/db.event-publisher.ts'
 import { NotificationEventPublisher } from '@/infrastructure/events/notification.event-publisher.ts';
 import { CompositeEventPublisher } from '@/infrastructure/events/composite.event-publisher.ts';
 import { LogNotificationSender } from '@/infrastructure/notifications/log.notification-sender.ts';
+import { NtfyNotificationSender } from '@/infrastructure/notifications/ntfy.notification-sender.ts';
 import { handleAreaMoves } from '@/application/handle-area-moves.ts';
 import type {
   AreaEventRepository,
   AreaRepository,
   EventPublisher,
   LocationRepository,
+  NotificationSender,
 } from '@/domain/ports.ts';
 import type { AreaStore } from '@/repository/area-repository/create-area-repository.ts';
 import { createRouteRuleRepository } from '@/repository/route-rule-repository/create-route-rule-repository.ts';
@@ -42,7 +44,16 @@ const decryptor = await LibsodiumDecryptor.create(
 
 const redis = createRedisClient(config.redisUrl);
 const geofence = new RedisGeofenceEvaluator(redis, config.geofenceExitThresholdSeconds);
+// Every enter and exit is only logged; route rules push to ntfy when it is set up.
 const notificationSender = new LogNotificationSender(logger);
+const routeRuleNotificationSender: NotificationSender = config.ntfy
+  ? new NtfyNotificationSender(config.ntfy, logger)
+  : notificationSender;
+logger.info(
+  config.ntfy
+    ? `Route rule notifications push to ntfy at ${new URL(config.ntfy.url).origin}`
+    : 'Route rule notifications are only logged; set NTFY_TOPIC to push them to ntfy',
+);
 
 function buildEventPublisher(repo: LocationRepository) {
   return new CompositeEventPublisher(
@@ -69,7 +80,7 @@ function buildAreaMoves(
       areaRepo,
       routeRules,
       eventPublisher,
-      notificationSender,
+      notificationSender: routeRuleNotificationSender,
       logger,
     });
 }
