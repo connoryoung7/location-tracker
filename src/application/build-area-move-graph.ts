@@ -26,11 +26,15 @@ export type AreaMoveGraph = {
   position: AreaPosition;
   /** The user's latest moves within the period, oldest first: the path that led here. */
   recentMoves: AreaMove[];
+  /** Every move within the period, oldest first. */
+  moves: AreaMove[];
 };
 
 export type AreaMoveGraphOptions = {
   /** Count only moves that arrived at or after this time (Unix epoch seconds). */
   since?: number;
+  /** Count only moves that arrived before this time (Unix epoch seconds). */
+  until?: number;
   /** How many of the latest moves `recentMoves` keeps. */
   recentMoveLimit?: number;
 };
@@ -51,14 +55,19 @@ export function buildAreaMoveGraph(
   areas: Area[],
   options: AreaMoveGraphOptions = {},
 ): AreaMoveGraph {
-  const { since = Number.NEGATIVE_INFINITY, recentMoveLimit = DEFAULT_RECENT_MOVE_LIMIT } = options;
+  const {
+    since = Number.NEGATIVE_INFINITY,
+    until = Number.POSITIVE_INFINITY,
+    recentMoveLimit = DEFAULT_RECENT_MOVE_LIMIT,
+  } = options;
   const areasById = new Map(areas.map((area) => [area.id, area]));
 
   const tracker = new AreaMoveTracker();
   const moves: AreaMove[] = [];
   for (const fix of groupEventsByFix(events)) {
     for (const move of tracker.applyFix(fix)) {
-      if (move.arrivedAt >= since && areasById.has(move.fromAreaId) && areasById.has(move.toAreaId))
+      const isInPeriod = move.arrivedAt >= since && move.arrivedAt < until;
+      if (isInPeriod && areasById.has(move.fromAreaId) && areasById.has(move.toAreaId))
         moves.push(move);
     }
   }
@@ -97,6 +106,7 @@ export function buildAreaMoveGraph(
     edges: sortedEdges,
     position,
     recentMoves: recentMoveLimit > 0 ? moves.slice(-recentMoveLimit) : [],
+    moves,
   };
 }
 

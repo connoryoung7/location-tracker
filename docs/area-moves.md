@@ -15,16 +15,21 @@ not only on the area they just entered. Each row's **Notify me** sets one up.
 - **One row per edge**, busiest first: how many moves, how long the move usually
   takes (the median, from leaving to arriving), and when it last happened. A row
   frames both areas on the map and opens the move's popup.
-- **Latest moves**, the last five, oldest first: the path that led to where the
-  user is.
+- **Trips**, each single move in the time frame, newest first: where from and to,
+  when the user left and arrived, and how long it took. Clicking one frames its
+  areas and opens its arrow's popup. The list keeps the latest 200 and says how
+  many there are in all.
 - **Arrows on the map**, from one area's centre to the other's. Busier moves draw
   thicker. Each arrow bows to the right of the way it goes, so Home → Work and
   Work → Home sit side by side like two lanes instead of on top of each other.
   Clicking a line or its arrowhead says what the move is.
 
-Pick a period (7, 30 or 90 days, or all time) to count only the moves that arrived
-in it. The position ignores the period: someone who has been at Home for two weeks
-is still at Home when you look at the last 7 days.
+This is the map's **Trips** view. It counts only the moves that arrived in the
+map's time frame (see [Map views](area-map-ui.md#map-views)), including one that
+left before the time frame began. The position ignores the time frame: someone who
+has been at Home for two weeks is still at Home when you look at last Tuesday.
+For a time frame that ended in the past, the moves are worked out from the events
+up to its end, and the position separately from the newest 500 events.
 
 The panel polls with the events, every 30 seconds, and reloads after a recompute or
 an area change, since it is built from the events and named after the areas.
@@ -73,13 +78,14 @@ For a handed-over move it is capped at the arrival time.
 ## How it fits together
 
 ```text
-GET /fragments/moves?userId=&days=&tz=
+GET /fragments/moves?userId=&range=&from=&to=&tz=
         │
-        ├─► listAreaEvents(user, newest 5,000)     AreaEventRepository
+        ├─► listAreaEvents(user, newest 5,000      AreaEventRepository
+        │     before the time frame's end)
         ├─► listAreas(user)                         AreaRepository
         ▼
 buildAreaMoveGraph      AreaMoveTracker over every event;     src/application/build-area-move-graph.ts
-        │               edges counted from moves in the period
+        │               edges and trips from moves in the time frame
         ▼
 buildAreaMoveView       names, times, curved lines, arrows    src/application/build-area-move-view.ts
         │
@@ -110,9 +116,12 @@ what a move is.
 
 ## Route
 
-| Route                                    | Purpose                                                       |
-| ---------------------------------------- | ------------------------------------------------------------- |
-| `GET /fragments/moves?userId=&days=&tz=` | HTMX fragment: position, moves list, latest moves, map arrows |
+| Route                                               | Purpose                                                 |
+| --------------------------------------------------- | ------------------------------------------------------- |
+| `GET /fragments/moves?userId=&range=&from=&to=&tz=` | HTMX fragment: position, moves list, trips, map arrows  |
 
-`days` is `7`, `30`, `90` or `all`, and defaults to `30`. `tz` is the viewer's IANA
-time zone, sent by the page's user form, and falls back to UTC.
+`range` is the map's time frame: `today`, `yesterday`, `7d`, `30d`, `90d`, `all`,
+or `custom` with `from` and `to` dates (`YYYY-MM-DD`, both included). It defaults
+to `7d`. The older `days` (`7`, `30`, `90` or `all`) still works when `range` is
+missing, so saved links load. `tz` is the viewer's IANA time zone, sent by the
+page's user form, and falls back to UTC.

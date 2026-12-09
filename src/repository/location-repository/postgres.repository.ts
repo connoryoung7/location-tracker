@@ -147,6 +147,8 @@ export class PostgresLocationRepository
         created_at TIMESTAMPTZ DEFAULT NOW()
       )
     `;
+    // Every read is one user's fixes over a time frame, in time order.
+    await this.conn`CREATE INDEX IF NOT EXISTS locations_tid_tst_idx ON locations (tid, tst)`;
     await this.conn`
       CREATE TABLE IF NOT EXISTS waypoints (
         id SERIAL PRIMARY KEY,

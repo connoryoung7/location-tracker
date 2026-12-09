@@ -28,12 +28,13 @@ config schema up front. The map UI never uses the key itself.
 
 | Route                              | Purpose                                                      |
 | ---------------------------------- | ------------------------------------------------------------ |
-| `GET /?user=`                      | The page shell for one user: sidebar, draw panel, map        |
+| `GET /?user=&view=&range=`         | The page shell: user, map view and time frame; see below     |
 | `GET /fragments/areas?userId=`     | HTMX fragment — a user's areas plus their circles            |
 | `GET /fragments/area-list?userId=` | HTMX fragment — a user's areas as a table for the modal      |
 | `GET /fragments/events?userId=`    | HTMX fragment — a user's latest area events plus points      |
 | `GET /fragments/places?userId=`    | HTMX fragment — places a user stopped at; see below          |
-| `GET /fragments/moves?userId=`     | HTMX fragment — moves between areas, as list and arrows      |
+| `GET /fragments/moves?userId=`     | HTMX fragment — the Trips view: moves, trips and arrows      |
+| `GET /fragments/points?userId=`    | HTMX fragment — the Points view: location fixes as dots      |
 | `GET /fragments/rules?userId=`     | HTMX fragment — route rules; see [Route rules](#route-rules) |
 | `GET /fragments/timeline?userId=`  | HTMX fragment — one day's stops, trips and routes            |
 | `POST /areas`                      | Create an area; the server assigns its `id`                  |
@@ -393,6 +394,46 @@ they move from one of their areas to another, busiest first; the map draws each
 move as an arrow between the two areas' centres, thicker the more often it is
 made. It is built from the stored area events. See
 [area-moves.md](area-moves.md).
+
+## Map views
+
+The map has two views, switched with **Trips | Points** under the user selector:
+
+| View   | Draws                                                                 | Panel                  |
+| ------ | --------------------------------------------------------------------- | ---------------------- |
+| Trips  | Areas, moves between them as arrows, area event dots, visited places  | Moves between areas    |
+| Points | Areas, and every location fix as a dot, fainter for older, on a line  | Location points        |
+
+Both show the same **time frame**: Today, Yesterday, the last 7, 30 or 90 days
+(today and the days before it), All time, or a Custom range of whole days, both
+ends included. Days are the viewer's calendar days in their own time zone, as the
+Day timeline counts them. Switching views keeps the time frame and doesn't move the
+map. The Day timeline and Places visited keep their own day and period: they are
+searches run on request, and the timeline's routes show in either view.
+
+The view and time frame are kept in the URL (`?user=AB&view=points&range=custom&from=2026-11-01&to=2026-11-07`),
+with the defaults, Trips and the last 7 days, left out. The server renders the
+controls from it, so a reload or a shared link shows the same thing; an unusable
+range falls back to the default and says so above the map.
+
+### The Points view
+
+`GET /fragments/points?userId=&range=&from=&to=&tz=` reads the user's stored fixes
+in the time frame (`listLocations`, through the `locations (tid, tst)` index), and
+draws a dot for each over a faint line joining them in time order. Resting the
+cursor on a dot shows when it was sent, and how accurate it was when the phone
+said. **Show all on the map** frames them.
+
+The map draws at most 5,000 points. Past that, the fixes are thinned to 5,000
+spread evenly through them, the first and last always included, and the panel
+says how many there are: "Showing 5,000 of 41,230 points". Evenly by count, so a
+busy afternoon keeps more of its fixes than a quiet night. Every fix is still read
+on the server; at a few hundred bytes each, a year of them is fine.
+
+The points load only while the Points view shows, and reload when the user or the
+time frame changes. They are polled every 30 seconds only when the time frame
+reaches today: a past one can't change. Inaccurate fixes are drawn like any other
+(see #62).
 
 ## Route rules
 

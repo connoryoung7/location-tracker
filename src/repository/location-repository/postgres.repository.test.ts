@@ -183,6 +183,12 @@ describe.skipIf(!url)('Postgres replay crash recovery', () => {
     expect(points).toEqual(Array.from({ length: 1005 }, (_, i) => i + 1));
   });
 
+  test('migrate indexes locations by user and time, for time frame reads', async () => {
+    const [index] = await sql`SELECT indexdef FROM pg_indexes
+      WHERE tablename = 'locations' AND indexname = 'locations_tid_tst_idx'`;
+    expect(index?.indexdef).toContain('(tid, tst)');
+  });
+
   test('committed handoff survives Redis failure and restores pending exit on retry', async () => {
     const redis = new RedisClient(process.env.REDIS_URL ?? 'redis://localhost:6379/1');
     const userId = crypto.randomUUID();

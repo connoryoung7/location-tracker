@@ -21,13 +21,23 @@ export type AreaMoveRow = {
   bounds: [number, number, number, number];
 };
 
-/** One of the user's latest moves, for the path that led to where they are. */
-export type RecentAreaMoveRow = {
+/** One trip in the period: a single move from one area to another. */
+export type AreaTripRow = {
+  /** The edge this trip counts towards, so its arrow can be found. */
+  edgeId: string;
   fromLabel: string;
   toLabel: string;
+  leftIso: string;
+  /** In the view's time zone, e.g. `Tue, Dec 1, 8:15 AM`. */
+  leftLabel: string;
   arrivedIso: string;
   arrivedLabel: string;
+  /** How long it took, e.g. `25 min`. */
+  durationLabel: string;
 };
+
+/** How many trips the list shows, newest first; the rest are counted. */
+export const TRIP_LIST_LIMIT = 200;
 
 export type AreaPositionView = {
   kind: 'at' | 'travelling' | 'unknown';
@@ -69,8 +79,10 @@ export type AreaMoveView = {
   position: AreaPositionView;
   /** Busiest first. */
   rows: AreaMoveRow[];
-  /** Oldest first. */
-  recentMoves: RecentAreaMoveRow[];
+  /** The period's trips, newest first, at most {@link TRIP_LIST_LIMIT}. */
+  trips: AreaTripRow[];
+  /** How many trips the period has, including those past the list's limit. */
+  tripCount: number;
   featureCollection: AreaMoveFeatureCollection;
 };
 
@@ -114,6 +126,7 @@ export function buildAreaMoveView(
   const labelFor = (areaId: string) => areasById.get(areaId)?.name ?? 'a deleted area';
 
   const rows: AreaMoveRow[] = [];
+  const edgeIds = new Map<string, string>();
   const features: AreaMoveFeatureCollection['features'] = [];
   const busiest = Math.max(1, ...graph.edges.map((edge) => edge.count));
   graph.edges.forEach((edge, index) => {
@@ -140,6 +153,7 @@ export function buildAreaMoveView(
       ],
     };
     rows.push(row);
+    edgeIds.set(edgeKey(edge.fromAreaId, edge.toAreaId), row.edgeId);
 
     const curve = curveBetween([from.lon, from.lat], [to.lon, to.lat]);
     if (!curve) return;
@@ -163,16 +177,33 @@ export function buildAreaMoveView(
     timeZone,
     position: describePosition(graph.position, labelFor, formatMoment),
     rows,
-    recentMoves: graph.recentMoves.map(
-      (move: AreaMove): RecentAreaMoveRow => ({
-        fromLabel: labelFor(move.fromAreaId),
-        toLabel: labelFor(move.toAreaId),
-        arrivedIso: new Date(move.arrivedAt * 1000).toISOString(),
-        arrivedLabel: formatMoment(move.arrivedAt),
+    trips: graph.moves
+      .slice(-TRIP_LIST_LIMIT)
+      .reverse()
+      .flatMap((move: AreaMove): AreaTripRow[] => {
+        const edgeId = edgeIds.get(edgeKey(move.fromAreaId, move.toAreaId));
+        if (!edgeId) return [];
+        return [
+          {
+            edgeId,
+            fromLabel: labelFor(move.fromAreaId),
+            toLabel: labelFor(move.toAreaId),
+            leftIso: new Date(move.leftAt * 1000).toISOString(),
+            leftLabel: formatMoment(move.leftAt),
+            arrivedIso: new Date(move.arrivedAt * 1000).toISOString(),
+            arrivedLabel: formatMoment(move.arrivedAt),
+            durationLabel: formatTravelTime(move.arrivedAt - move.leftAt),
+          },
+        ];
       }),
-    ),
+    tripCount: graph.moves.length,
     featureCollection: { type: 'FeatureCollection', features },
   };
+}
+
+/** JSON, so no area ID can collide with another pair however it is spelt. */
+function edgeKey(fromAreaId: string, toAreaId: string): string {
+  return JSON.stringify([fromAreaId, toAreaId]);
 }
 
 function describePosition(
