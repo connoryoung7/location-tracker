@@ -245,6 +245,20 @@ describe('attachAreaMoves', () => {
     expect(opened[0]!.lngLat).toEqual([-71.045, 42.357]);
   });
 
+  test("a trip row highlights its move's arrow the same way", () => {
+    const { map, swap, list, opened } = setup();
+    map.fire('load');
+    swap(
+      `<ol class="trip-list"><li><button class="trip-locate" data-edge-id="move-0">Home → Work</button></li></ol>
+       <script type="application/json" id="moves-data">${JSON.stringify(VIEW)}</script>`,
+    );
+    (list.querySelector('.trip-locate') as unknown as { click(): void }).click();
+
+    expect(map.fitBounds.mock.calls[0]![0]).toEqual(ROW.bounds);
+    expect(opened[0]!.text).toContain('Home → Work');
+    expect(opened[0]!.lngLat).toEqual([-71.045, 42.357]);
+  });
+
   test('clear drops the arrows', () => {
     const { map, swap, fragment, rendered, moves } = setup();
     map.fire('load');

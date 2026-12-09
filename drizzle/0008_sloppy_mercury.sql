@@ -1,0 +1,1 @@
+CREATE INDEX `locations_tid_tst_idx` ON `locations` (`tid`,`tst`);

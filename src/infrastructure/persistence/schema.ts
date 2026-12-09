@@ -9,21 +9,26 @@ import {
   uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
 
-export const locations = sqliteTable('locations', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
-  lat: real('lat').notNull(),
-  lon: real('lon').notNull(),
-  tst: integer('tst').notNull(),
-  tid: text('tid').notNull(),
-  acc: real('acc'),
-  alt: real('alt'),
-  batt: integer('batt'),
-  vel: real('vel'),
-  conn: text('conn'),
-  tag: text('tag'),
-  topic: text('topic'),
-  created_at: text('created_at').default(sql`(datetime('now'))`),
-});
+export const locations = sqliteTable(
+  'locations',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    lat: real('lat').notNull(),
+    lon: real('lon').notNull(),
+    tst: integer('tst').notNull(),
+    tid: text('tid').notNull(),
+    acc: real('acc'),
+    alt: real('alt'),
+    batt: integer('batt'),
+    vel: real('vel'),
+    conn: text('conn'),
+    tag: text('tag'),
+    topic: text('topic'),
+    created_at: text('created_at').default(sql`(datetime('now'))`),
+  },
+  // Every read is one user's fixes over a time frame, in time order.
+  (table) => [index('locations_tid_tst_idx').on(table.tid, table.tst)],
+);
 
 export const waypoints = sqliteTable('waypoints', {
   id: integer('id').primaryKey({ autoIncrement: true }),

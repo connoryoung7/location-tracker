@@ -13,6 +13,7 @@ import {
   buildAreaMoveView,
   type AreaMoveRow,
   type AreaMoveView,
+  type AreaTripRow,
 } from '@/application/build-area-move-view.ts';
 import {
   buildAreaListView,
@@ -38,6 +39,22 @@ import {
 } from '@/application/build-day-timeline-view.ts';
 import type { VisitedPlace } from '@/application/infer-visited-places.ts';
 import { isDateKey } from '@/application/zoned-day.ts';
+import {
+  CUSTOM_RANGE,
+  DEFAULT_TIME_FRAME,
+  TIME_FRAME_LABELS,
+  TIME_FRAME_PRESETS,
+  describeTimeFrame,
+  isRangeOpen,
+  parseTimeFrame,
+  resolveTimeFrame,
+  type TimeFrame,
+} from '@/application/time-frame.ts';
+import {
+  buildLocationPointView,
+  type LocationPointView,
+} from '@/application/build-location-point-view.ts';
+import type { LocationPayload } from '@/domain/types.ts';
 import { pickAreaCategoryColor } from '@/application/pick-area-category-color.ts';
 import { buildRouteRuleView } from '@/application/build-route-rule-view.ts';
 import {
@@ -65,6 +82,7 @@ import type {
   AreaCategoryRepository,
   AreaEventRepository,
   AreaRepository,
+  LocationHistoryRepository,
   Logger,
   MetricsCollector,
   RouteRuleRepository,
@@ -86,6 +104,8 @@ export interface AppDeps {
   areaRepo: AreaRepository;
   areaCategories: AreaCategoryRepository;
   areaEvents: AreaEventRepository;
+  /** A user's stored location fixes, for the Points view. */
+  locations?: Pick<LocationHistoryRepository, 'listLocations'>;
   routeRules: RouteRuleRepository;
   logger: Logger;
   metrics: MetricsCollector;
@@ -440,10 +460,7 @@ function renderEventsError(): string {
   return `<p class="notice legend-error" data-tone="error" role="alert">Could not load events. Retrying…</p>`;
 }
 
-/**
- * The periods the places and moves forms offer, in days; `all` reads the whole
- * history.
- */
+/** The periods the places form offers, in days; `all` reads the whole history. */
 const PLACE_PERIOD_DAYS: Record<string, number | undefined> = {
   '7': 7,
   '30': 30,
@@ -451,10 +468,7 @@ const PLACE_PERIOD_DAYS: Record<string, number | undefined> = {
   all: undefined,
 };
 
-/**
- * The period select for the places and moves forms. The two share the periods
- * but not the element: each form sends its own.
- */
+/** The period select for the places form, which searches on request rather than following the map's time frame. */
 function renderPeriodSelect(): string {
   return `<label>Period
             <select name="days">
@@ -473,6 +487,12 @@ function renderPeriodSelect(): string {
  */
 const MOVE_EVENT_LIMIT = 5_000;
 
+/**
+ * How many of a user's newest events say where they are now, when the moves
+ * are for a past time frame. As many as route rules replay for the same.
+ */
+const POSITION_EVENT_LIMIT = 500;
+
 function renderMovesData(view: AreaMoveView | null): string {
   return `<script type="application/json" id="moves-data">${escapeJsonForScript(view)}</script>`;
 }
@@ -488,32 +508,143 @@ function renderMoveRow(row: AreaMoveRow, userId: string): string {
       </li>`;
 }
 
+function renderTripRow(trip: AreaTripRow): string {
+  return `
+        <li>
+          <button type="button" class="trip-locate" data-edge-id="${escapeHtml(trip.edgeId)}">
+            <span class="trip-route">${escapeHtml(trip.fromLabel)} <span aria-label="to">→</span> ${escapeHtml(trip.toLabel)}</span>
+            <span class="trip-detail">Left <time datetime="${trip.leftIso}">${escapeHtml(trip.leftLabel)}</time> · arrived <time datetime="${trip.arrivedIso}">${escapeHtml(trip.arrivedLabel)}</time> · ${escapeHtml(trip.durationLabel)}</span>
+          </button>
+        </li>`;
+}
+
+/** The period's single trips, newest first, under the busiest-first edges. */
+function renderTrips(view: AreaMoveView): string {
+  if (view.trips.length === 0) return '';
+  const count =
+    view.tripCount > view.trips.length
+      ? `latest ${view.trips.length} of ${formatCount(view.tripCount)}`
+      : `${view.tripCount}`;
+  return `
+    <section class="move-trips" aria-labelledby="move-trips-heading">
+      <h3 id="move-trips-heading" class="move-trips-heading">Trips <span class="move-trips-count">${count}</span></h3>
+      <ol class="trip-list">${view.trips.map(renderTripRow).join('')}
+      </ol>
+    </section>`;
+}
+
 function renderMovesFragment(view: AreaMoveView): string {
   const position = `<p class="move-position" data-kind="${view.position.kind}">${escapeHtml(view.position.summary)}</p>`;
   const list =
     view.rows.length === 0
       ? '<p class="events-empty">No moves between areas in this period.</p>'
       : `<ol class="move-list">${view.rows.map((row) => renderMoveRow(row, view.userId)).join('')}</ol>`;
-  const recent =
-    view.recentMoves.length === 0
-      ? ''
-      : `
-    <details class="move-recent">
-      <summary>Latest moves</summary>
-      <ol>${view.recentMoves
-        .map(
-          (move) =>
-            `<li>${escapeHtml(move.fromLabel)} → ${escapeHtml(move.toLabel)} <time datetime="${move.arrivedIso}">${escapeHtml(move.arrivedLabel)}</time></li>`,
-        )
-        .join('')}</ol>
-    </details>`;
 
   return `
     ${position}
     ${list}
-    ${recent}
+    ${renderTrips(view)}
     ${renderMovesData(view)}
   `;
+}
+
+/** `41,230`: counts are always written the same way, whatever the server's locale. */
+function formatCount(count: number): string {
+  return count.toLocaleString('en-US');
+}
+
+function renderPointsData(view: LocationPointView | null): string {
+  return `<script type="application/json" id="points-data">${escapeJsonForScript(view)}</script>`;
+}
+
+function renderPointsFragment(view: LocationPointView): string {
+  if (view.total === 0) {
+    return `
+    <p class="events-empty">No locations in this time frame.</p>
+    ${renderPointsData(view)}
+  `;
+  }
+
+  const count =
+    view.shown < view.total
+      ? `Showing ${formatCount(view.shown)} of ${formatCount(view.total)} points, spread evenly through the time frame. Pick a shorter time frame to see them all.`
+      : `${formatCount(view.total)} ${view.total === 1 ? 'point' : 'points'}.`;
+  const span =
+    view.firstLabel === view.lastLabel
+      ? `At ${escapeHtml(view.firstLabel ?? '')}.`
+      : `From ${escapeHtml(view.firstLabel ?? '')} to ${escapeHtml(view.lastLabel ?? '')}.`;
+  return `
+    <p class="points-count" data-thinned="${view.shown < view.total}">${count}</p>
+    <p class="points-span">${span}</p>
+    <button type="button" class="points-frame secondary outline" data-bounds="${escapeHtml(JSON.stringify(view.bounds))}">Show all on the map</button>
+    ${renderPointsData(view)}
+  `;
+}
+
+/** Which of the map's two views is showing. */
+type MapView = 'trips' | 'points';
+
+/** What the map shows: its view and time frame, from the page's URL. */
+type MapScope = { view: MapView; frame: TimeFrame; notice?: string };
+
+/**
+ * Reads the map's view and time frame from the page's query. An invalid time
+ * frame falls back to the default, with a notice saying so, rather than failing
+ * the whole page.
+ */
+function parseMapScope(query: express.Request['query']): MapScope {
+  const view: MapView = query.view === 'points' ? 'points' : 'trips';
+  const parsed = parseTimeFrame({ range: query.range, from: query.from, to: query.to });
+  if (parsed.ok) return { view, frame: parsed.frame };
+  return {
+    view,
+    frame: DEFAULT_TIME_FRAME,
+    notice: `That time frame couldn't be used (${parsed.message.replace(/\.$/, '').toLowerCase()}), so the map shows the ${describeTimeFrame(DEFAULT_TIME_FRAME).toLowerCase()}.`,
+  };
+}
+
+/**
+ * The Trips | Points switch and the time frame both views share. The switch is
+ * outside the form, so changing view never reloads anything by itself; the
+ * form is included by the moves and points fragments, which reload when it
+ * changes.
+ */
+function renderMapScope(scope: MapScope): string {
+  const selected = scope.frame.kind === 'preset' ? scope.frame.preset : CUSTOM_RANGE;
+  const options = [
+    ...TIME_FRAME_PRESETS.map((preset) => [preset, TIME_FRAME_LABELS[preset]] as const),
+    [CUSTOM_RANGE, 'Custom…'] as const,
+  ]
+    .map(
+      ([value, label]) =>
+        `<option value="${value}"${value === selected ? ' selected' : ''}>${label}</option>`,
+    )
+    .join('');
+  const { frame } = scope;
+  const isCustom = frame.kind === 'custom';
+  const from = frame.kind === 'custom' ? frame.from : '';
+  const to = frame.kind === 'custom' ? frame.to : '';
+  const viewOption = (view: MapView, label: string) =>
+    `<label><input type="radio" name="view" value="${view}"${scope.view === view ? ' checked' : ''} /><span>${label}</span></label>`;
+
+  return `
+      <section class="map-scope" aria-label="What the map shows">
+        <fieldset id="map-view" class="view-switch">
+          <legend class="visually-hidden">Map view</legend>
+          ${viewOption('trips', 'Trips')}
+          ${viewOption('points', 'Points')}
+        </fieldset>
+        <form id="map-scope" class="map-scope-form">
+          <label for="map-range">Time frame</label>
+          <select id="map-range" name="range">${options}</select>
+          <!-- app.js fills blank dates with the last 7 days when Custom is picked. -->
+          <div id="map-custom-range" class="map-custom-range"${isCustom ? '' : ' hidden'}>
+            <label>From <input type="date" name="from" id="map-from" value="${from}" /></label>
+            <label>To <input type="date" name="to" id="map-to" value="${to}" /></label>
+          </div>
+        </form>
+        <p id="map-scope-notice" class="notice" data-tone="error" role="status">${scope.notice ? escapeHtml(scope.notice) : ''}</p>
+      </section>`;
 }
 
 /** How many kinds of place the summary line names. */
@@ -660,7 +791,10 @@ function renderFormErrorOob(message: string): string {
  * @param selectedUserId From `?user=`. Rendered as the select's chosen option so
  *   the very first fragment loads already carry it, before `/users` answers.
  */
-function renderPage(selectedUserId?: string): string {
+function renderPage(
+  selectedUserId?: string,
+  scope: MapScope = { view: 'trips', frame: DEFAULT_TIME_FRAME },
+): string {
   // htmx leaves disabled fields out of requests, so a preselected user keeps the
   // select enabled; with none, it waits disabled until the user poll fills it.
   const userSelect = selectedUserId
@@ -711,6 +845,7 @@ function renderPage(selectedUserId?: string): string {
         </form>
         <p id="user-status" class="notice user-status" data-tone="info" role="status"></p>
       </header>
+${renderMapScope(scope)}
 
       <section class="panel" aria-labelledby="areas-heading">
         <div class="panel-header">
@@ -794,20 +929,36 @@ function renderPage(selectedUserId?: string): string {
       </section>
 
       <!--
-        The user's moves between their areas, as a list here and arrows on the map.
-        Polled like the events, which it is built from, so the position stays current.
+        The Trips view: the user's moves between their areas in the time frame, as
+        a list here and arrows on the map. Polled like the events, which it is built
+        from, so the position stays current.
       -->
-      <section class="panel" id="moves-panel" aria-labelledby="moves-heading">
+      <section class="panel" id="moves-panel" aria-labelledby="moves-heading"${scope.view === 'trips' ? '' : ' hidden'}>
         <h2 id="moves-heading">Moves between areas</h2>
-        <p class="panel-hint">Where this user is now, and how they get from one area to another.</p>
-        <form id="moves-form" class="moves-form">
-          ${renderPeriodSelect()}
-        </form>
+        <p class="panel-hint">Where this user is now, and how they got from one area to another in the time frame.</p>
         <div
           id="moves"
           hx-get="/fragments/moves"
-          hx-include="#user-scope, #moves-form"
-          hx-trigger="load, change from:#user-scope, change from:#moves-form, refresh, every ${REFRESH_INTERVAL}"
+          hx-include="#user-scope, #map-scope"
+          hx-trigger="load, change from:#user-scope, change from:#map-scope, refresh, every ${REFRESH_INTERVAL}"
+          hx-sync="this:replace"
+          hx-swap="innerHTML"
+        ></div>
+      </section>
+
+      <!--
+        The Points view: every stored location fix in the time frame. Loaded by
+        app.js only while this view shows, and polled only when the time frame
+        reaches today: a past one can't change.
+      -->
+      <section class="panel" id="points-panel" aria-labelledby="points-heading"${scope.view === 'points' ? '' : ' hidden'}>
+        <h2 id="points-heading">Location points</h2>
+        <p class="panel-hint">Every location this user's phone sent in the time frame, fainter for older.</p>
+        <div
+          id="points"
+          hx-get="/fragments/points"
+          hx-include="#user-scope, #map-scope"
+          hx-trigger="refresh"
           hx-sync="this:replace"
           hx-swap="innerHTML"
         ></div>
@@ -979,7 +1130,9 @@ export function createAppServer(deps: AppDeps) {
     // An over-long `?user=` is ignored rather than rejected: the page still
     // loads, and the user is picked as if none had been named.
     const user = parseUserId(req.query.user);
-    res.type('html').send(renderPage(user.kind === 'valid' ? user.userId : undefined));
+    res
+      .type('html')
+      .send(renderPage(user.kind === 'valid' ? user.userId : undefined, parseMapScope(req.query)));
   });
 
   app.get('/fragments/areas', async (req, res) => {
@@ -1189,23 +1342,33 @@ export function createAppServer(deps: AppDeps) {
       res.status(422).type('html').send(renderUserError());
       return;
     }
-    const period = typeof req.query.days === 'string' ? req.query.days : '30';
-    if (!Object.hasOwn(PLACE_PERIOD_DAYS, period)) {
-      res.status(422).type('html').send(renderPlacesNotice('Choose a period from the list.'));
+    const parsed = parseTimeFrame(req.query);
+    if (!parsed.ok) {
+      res.status(422).type('html').send(renderPlacesNotice(parsed.message));
       return;
     }
 
     const { userId } = user;
-    const days = PLACE_PERIOD_DAYS[period];
-    const since = days === undefined ? undefined : Math.floor(Date.now() / 1000) - days * 86_400;
+    const timeZone = resolveTimeZone(typeof req.query.tz === 'string' ? req.query.tz : undefined);
+    const now = Date.now();
+    const range = resolveTimeFrame(parsed.frame, timeZone, now);
     try {
+      // A past time frame reads the events up to its end, for its moves, and the
+      // newest events separately, so "where they are now" stays now.
+      const isOpen = isRangeOpen(range, now);
       // Areas are needed, not optional as for the events: they place the arrows.
-      const [events, areas] = await Promise.all([
-        deps.areaEvents.listAreaEvents(userId, { limit: MOVE_EVENT_LIMIT }),
+      const [events, areas, latest] = await Promise.all([
+        deps.areaEvents.listAreaEvents(userId, {
+          limit: MOVE_EVENT_LIMIT,
+          ...(isOpen ? {} : { before: range.to }),
+        }),
         deps.areaRepo.listAreas(userId),
+        isOpen
+          ? undefined
+          : deps.areaEvents.listAreaEvents(userId, { limit: POSITION_EVENT_LIMIT }),
       ]);
-      const graph = buildAreaMoveGraph(events, areas, { since });
-      const timeZone = typeof req.query.tz === 'string' ? req.query.tz : undefined;
+      const graph = buildAreaMoveGraph(events, areas, { since: range.from, until: range.to });
+      if (latest) graph.position = buildAreaMoveGraph(latest, areas).position;
       res
         .type('html')
         .send(renderMovesFragment(buildAreaMoveView(userId, graph, { timeZone, areas })));
@@ -1485,6 +1648,49 @@ export function createAppServer(deps: AppDeps) {
         .status(503)
         .type('html')
         .send(renderPlacesNotice('Could not build the timeline. Please retry.'));
+    }
+  });
+
+  app.get('/fragments/points', async (req, res) => {
+    const user = parseUserId(req.query.userId);
+    if (user.kind === 'missing') {
+      // Carries an empty data block so the map drops the previous user's points.
+      res
+        .type('html')
+        .send(
+          `<p class="events-empty">Select a user above to see their points.</p>${renderPointsData(null)}`,
+        );
+      return;
+    }
+    if (user.kind === 'invalid') {
+      res.status(422).type('html').send(renderUserError());
+      return;
+    }
+    const parsed = parseTimeFrame(req.query);
+    if (!parsed.ok) {
+      res.status(422).type('html').send(renderPlacesNotice(parsed.message));
+      return;
+    }
+
+    const timeZone = resolveTimeZone(typeof req.query.tz === 'string' ? req.query.tz : undefined);
+    const range = resolveTimeFrame(parsed.frame, timeZone, Date.now());
+    try {
+      if (!deps.locations) throw new Error('Location history is unavailable');
+      const locations: LocationPayload[] = [];
+      // `listLocations` includes its end; a time frame's end is the next day's first second.
+      for await (const location of deps.locations.listLocations(user.userId, {
+        ...(range.from === undefined ? {} : { from: range.from }),
+        ...(range.to === undefined ? {} : { to: range.to - 1 }),
+      })) {
+        locations.push(location);
+      }
+      res
+        .type('html')
+        .send(renderPointsFragment(buildLocationPointView(user.userId, locations, { timeZone })));
+    } catch (error) {
+      deps.logger.error('Failed to load location points', error);
+      // No data block, so the map keeps the points it last drew.
+      res.status(503).type('html').send(renderPlacesNotice('Could not load points. Please retry.'));
     }
   });
 
