@@ -49,6 +49,12 @@
   --move-color: #334155;
   /* Matches TIMELINE_COLOR in day-timeline.js. */
   --timeline-color: #ea580c;
+  /*
+   * The Points view's dots, oldest to newest: a hue no area category, event or
+   * place uses, fading out with age. Read by map-views.js.
+   */
+  --points-old: #f5d0fe;
+  --points-new: #a21caf;
 
   /*
    * Pico's form controls and spacing are sized for full-width pages; a narrow
@@ -70,6 +76,8 @@
     --place-color: #a78bfa;
     --move-color: #cbd5e1;
     --timeline-color: #fb923c;
+    --points-old: #701a75;
+    --points-new: #f0abfc;
   }
 }
 
@@ -210,6 +218,101 @@ body {
   flex-basis: 100%;
   margin: 0;
   color: var(--pico-color);
+}
+
+/* ---------- Map view and time frame ---------- */
+
+.pico .map-scope {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-raised);
+  border-bottom: 1px solid var(--border);
+}
+
+/* Trips | Points as a two-part toggle: radios underneath, so it is keyboard and screen reader friendly. */
+.pico .view-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--form-border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.pico .view-switch label {
+  position: relative;
+  margin: 0;
+  cursor: pointer;
+}
+
+.pico .view-switch input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.pico .view-switch span {
+  display: block;
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-md);
+  font-weight: 600;
+  text-align: center;
+  color: var(--muted);
+}
+
+.pico .view-switch input:checked + span {
+  color: var(--pico-primary-inverse);
+  background: var(--accent);
+}
+
+.pico .view-switch input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: -4px;
+}
+
+.pico .map-scope-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.pico .map-scope-form > label {
+  margin: 0;
+  font-weight: 600;
+}
+
+.pico .map-scope-form select {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.pico .map-custom-range {
+  flex-basis: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+}
+
+.pico .map-custom-range[hidden] {
+  display: none;
+}
+
+.pico .map-custom-range label {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.pico .map-custom-range input {
+  margin: 0;
+}
+
+.pico .map-scope .notice:empty {
+  display: none;
 }
 
 .pico .panel {
@@ -885,10 +988,6 @@ body {
 
 /* ---------- Moves between areas ---------- */
 
-.pico .moves-form label {
-  margin-bottom: var(--space-2);
-}
-
 .pico .move-position {
   margin: 0 0 var(--space-2);
   padding: var(--space-2) var(--space-3);
@@ -958,28 +1057,89 @@ body {
   color: var(--muted);
 }
 
-.pico .move-recent {
-  margin: var(--space-2) 0 0;
-  font-size: var(--text-sm);
+/* Each trip in the time frame, newest first, under the busiest-first moves. */
+.pico .move-trips {
+  margin: var(--space-3) 0 0;
 }
 
-.pico .move-recent summary {
+.pico .move-trips-heading {
+  margin: 0 0 var(--space-1);
   font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.move-trips-count {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
 
-.pico .move-recent ol {
-  margin: var(--space-1) 0 0;
-  padding-left: var(--space-4);
+.pico .trip-list {
+  max-height: 30vh;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
 }
 
-.pico .move-recent li {
+.pico .trip-list > li {
+  list-style: none;
   margin: 0;
 }
 
-.pico .move-recent time {
-  color: var(--muted);
+.pico .trip-locate {
+  --pico-background-color: transparent;
+  --pico-border-color: transparent;
+  --pico-color: var(--pico-color);
+  display: grid;
+  width: 100%;
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  box-shadow: none;
+  font-size: var(--text-sm);
+  text-align: left;
+}
+
+.pico .trip-locate:is(:hover, :focus-visible) {
+  --pico-background-color: color-mix(in srgb, var(--accent) 12%, var(--surface-raised));
+  --pico-color: inherit;
+}
+
+.trip-route {
+  font-weight: 600;
+}
+
+.trip-detail {
   font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+/* ---------- Location points ---------- */
+
+.pico .points-count,
+.pico .points-span {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-md);
+}
+
+.pico .points-count[data-thinned='true'] {
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--points-new);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+}
+
+.pico .points-span {
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.pico .points-frame {
+  width: auto;
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-sm);
 }
 
 /* "Notify me" sits under its move, small, so the row still reads as one move. */

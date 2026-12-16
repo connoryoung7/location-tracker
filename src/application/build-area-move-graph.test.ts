@@ -105,6 +105,39 @@ describe('buildAreaMoveGraph', () => {
       edges: [],
       position: { kind: 'unknown' },
       recentMoves: [],
+      moves: [],
     });
+  });
+
+  test('counts only moves that arrived within since and until, including one that left before', () => {
+    // Work → Gym arrives at 100,600, Gym → Home at 105,000; Home → Work arrived at 91,000.
+    const graph = buildAreaMoveGraph(COMMUTE, [HOME, WORK, GYM], {
+      since: 91_000,
+      until: 105_000,
+    });
+
+    // Home → Work left at 90,000, before the period, but arrived in it, so it counts.
+    expect(graph.moves.map((move) => `${move.fromAreaId}>${move.toAreaId}`)).toEqual([
+      'home>work',
+      'work>gym',
+    ]);
+    expect(graph.edges.map((edge) => edge.count)).toEqual([1, 1]);
+    // The end is excluded: Gym → Home arrived exactly at `until`.
+    expect(graph.moves.some((move) => move.toAreaId === 'home')).toBe(false);
+    // Where the user is comes from every event, whatever the period.
+    expect(graph.position).toEqual({ kind: 'at', areaId: 'home', since: 105_000 });
+  });
+
+  test('lists every move in the period, oldest first, however many recent moves are kept', () => {
+    const graph = buildAreaMoveGraph(COMMUTE, [HOME, WORK, GYM], { recentMoveLimit: 1 });
+
+    expect(graph.moves).toHaveLength(5);
+    expect(graph.moves[0]).toEqual({
+      fromAreaId: 'home',
+      toAreaId: 'work',
+      leftAt: 1_000,
+      arrivedAt: 2_200,
+    });
+    expect(graph.recentMoves).toHaveLength(1);
   });
 });

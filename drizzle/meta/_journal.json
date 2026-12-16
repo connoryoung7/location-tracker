@@ -57,6 +57,13 @@
       "when": 1796615643346,
       "tag": "0007_thankful_fabian_cortez",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1796780185196,
+      "tag": "0008_sloppy_mercury",
+      "breakpoints": true
     }
   ]
 }

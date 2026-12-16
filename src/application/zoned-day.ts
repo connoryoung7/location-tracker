@@ -131,6 +131,16 @@ function formatterFor(locale: 'en-CA' | 'en-US', timeZone: string): Intl.DateTim
 }
 
 /** The `YYYY-MM-DD` date the wall clock in `timeZone` shows at `instantMs`. */
+export function zonedDateKey(instantMs: number, timeZone: string): string {
+  return localDateKey(instantMs, timeZone);
+}
+
+/** The date `days` days after `dateKey` (before, when negative), e.g. `2026-03-01` less 1 is `2026-02-28`. */
+export function addDays(dateKey: string, days: number): string {
+  const [year, month, day] = dateKey.split('-').map(Number) as [number, number, number];
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
+}
+
 function localDateKey(instantMs: number, timeZone: string): string {
   return formatterFor('en-CA', timeZone).format(instantMs);
 }

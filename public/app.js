@@ -1,4 +1,9 @@
-import { attachAreaMoves, MOVES_ARROW_LAYER_ID, MOVES_HIT_LAYER_ID } from '/static/area-moves.js';
+import {
+  attachAreaMoves,
+  MOVES_ARROW_LAYER_ID,
+  MOVES_HIT_LAYER_ID,
+  MOVES_LINE_LAYER_ID,
+} from '/static/area-moves.js';
 import { basemapStyleFor, followColorScheme } from '/static/basemap.js';
 import { createConfirmDialog } from '/static/confirm-dialog.js';
 import { attachDotTooltip } from '/static/dot-tooltip.js';
@@ -16,6 +21,7 @@ import {
 import { attachRouteRules } from '/static/route-rules.js';
 import { attachVisitedPlaces, PLACES_LAYER_ID } from '/static/visited-places.js';
 import { attachDayTimeline } from '/static/day-timeline.js';
+import { attachMapViews, POINTS_DOT_LAYER_ID } from '/static/map-views.js';
 // maplibre-gl v6 ships named ESM exports only — there is no default export.
 import {
   MapLibreMap,
@@ -209,6 +215,21 @@ const areaMoves = attachAreaMoves(map, {
 
 attachRouteRules({ refreshRules: () => window.htmx?.trigger('#rules', 'refresh') });
 
+// Registered after the layers it shows and hides, and before the day timeline,
+// whose routes stay drawn on top in either view.
+const mapViews = attachMapViews(map, {
+  tripLayerIds: [
+    'events-points',
+    PLACES_LAYER_ID,
+    MOVES_LINE_LAYER_ID,
+    MOVES_HIT_LAYER_ID,
+    MOVES_ARROW_LAYER_ID,
+  ],
+  isCurrentUser: (userId) => userId === userSelect.value,
+  getUserId: () => userSelect.value,
+  colorScheme,
+});
+
 // Registered after the places layer, so a day's routes and stops draw on top.
 const dayTimeline = attachDayTimeline(map, { Marker });
 
@@ -257,6 +278,7 @@ const dotTooltip = attachDotTooltip(map, {
       };
     },
     [PLACES_LAYER_ID]: (properties) => visitedPlaces.describeDot(properties),
+    [POINTS_DOT_LAYER_ID]: (properties) => mapViews.describeDot(properties),
   },
 });
 
@@ -731,6 +753,7 @@ watchUserScope(document, {
     window.htmx?.trigger('#places-form', 'htmx:abort');
     visitedPlaces.clear();
     areaMoves.clear();
+    mapViews.userChanged();
     window.htmx?.trigger('#timeline-form', 'htmx:abort');
     dayTimeline.clear();
     showNotice('recompute-result', 'info', '');

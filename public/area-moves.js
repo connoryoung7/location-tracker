@@ -220,17 +220,18 @@ export function attachAreaMoves(
     });
   }
 
-  // A row frames both areas and opens the move's popup on its arrow.
+  // A row, or one of its trips, frames both areas and opens the move's popup on its arrow.
   list.addEventListener('click', (event) => {
-    const button = event.target.closest('.move-locate');
+    const button = event.target.closest('.move-locate, .trip-locate');
     if (!button) return;
 
-    map.fitBounds(JSON.parse(button.dataset.bounds), { padding: 80, maxZoom: 16 });
     const row = rowFor(button.dataset.edgeId);
+    if (!row) return;
+    map.fitBounds(row.bounds, { padding: 80, maxZoom: 16 });
     const arrow = pendingView?.featureCollection.features.find(
-      (feature) => feature.geometry.type === 'Point' && feature.properties.edgeId === row?.edgeId,
+      (feature) => feature.geometry.type === 'Point' && feature.properties.edgeId === row.edgeId,
     );
-    if (row && arrow) openEdgePopup(row, arrow.geometry.coordinates);
+    if (arrow) openEdgePopup(row, arrow.geometry.coordinates);
   });
 
   root.body.addEventListener('htmx:afterSwap', (event) => {

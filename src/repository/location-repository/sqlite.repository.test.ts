@@ -169,3 +169,18 @@ test('user options include trackers without areas and area owners without locati
     db.close();
   }
 });
+
+test("reads one user's fixes over a time frame through the (tid, tst) index", () => {
+  const db = new Database(':memory:');
+  runMigrations(db);
+  try {
+    const plan = db
+      .query(
+        'EXPLAIN QUERY PLAN SELECT lat, lon, tst, tid, acc FROM locations WHERE tid = ? AND tst >= ? AND tst <= ? ORDER BY tst, id',
+      )
+      .all('u', 0, 10) as { detail: string }[];
+    expect(plan.map((step) => step.detail).join('\n')).toContain('locations_tid_tst_idx');
+  } finally {
+    db.close();
+  }
+});

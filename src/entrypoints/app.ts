@@ -60,6 +60,7 @@ const app = createAppServer({
   users: repo,
   areaRepo,
   areaEvents: repo,
+  locations: repo,
   // Rules live in the same store as the areas they go through.
   routeRules: createRouteRuleRepository(store),
   logger,

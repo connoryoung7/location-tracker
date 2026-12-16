@@ -35,6 +35,10 @@ const GRAPH: AreaMoveGraph = {
   ],
   position: { kind: 'at', areaId: 'work', since: TST },
   recentMoves: [{ fromAreaId: 'home', toAreaId: 'work', leftAt: TST - 1_500, arrivedAt: TST }],
+  moves: [
+    { fromAreaId: 'work', toAreaId: 'home', leftAt: TST - 90, arrivedAt: TST - 60 },
+    { fromAreaId: 'home', toAreaId: 'work', leftAt: TST - 1_500, arrivedAt: TST },
+  ],
 };
 
 function lines(view: ReturnType<typeof buildAreaMoveView>) {
@@ -95,17 +99,41 @@ describe('buildAreaMoveView', () => {
     expect(view.position.summary).toStartWith('At a deleted area since');
   });
 
-  test('lists the latest moves', () => {
+  test("lists the period's trips newest first, each linked to its edge", () => {
     const view = buildAreaMoveView('AB', GRAPH, { timeZone: 'UTC' });
 
-    expect(view.recentMoves).toEqual([
+    expect(view.tripCount).toBe(2);
+    expect(view.trips).toEqual([
       {
+        edgeId: 'move-0',
         fromLabel: 'Home',
         toLabel: 'Work',
+        leftIso: '2023-11-14T21:48:20.000Z',
+        leftLabel: 'Tue, Nov 14, 9:48 PM',
         arrivedIso: '2023-11-14T22:13:20.000Z',
         arrivedLabel: 'Tue, Nov 14, 10:13 PM',
+        durationLabel: '25 min',
       },
+      expect.objectContaining({
+        edgeId: 'move-1',
+        fromLabel: 'Work',
+        durationLabel: 'under a minute',
+      }),
     ]);
+  });
+
+  test('lists at most 200 trips, the newest, but counts them all', () => {
+    const moves = Array.from({ length: 250 }, (_, index) => ({
+      fromAreaId: 'home',
+      toAreaId: 'work',
+      leftAt: TST + index * 100,
+      arrivedAt: TST + index * 100 + 50,
+    }));
+    const view = buildAreaMoveView('AB', { ...GRAPH, moves });
+
+    expect(view.tripCount).toBe(250);
+    expect(view.trips).toHaveLength(200);
+    expect(view.trips[0]!.arrivedIso).toBe(new Date((TST + 249 * 100 + 50) * 1000).toISOString());
   });
 
   test('draws each edge as a line from centre to centre with an arrow halfway', () => {

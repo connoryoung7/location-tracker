@@ -14,6 +14,7 @@ import { buildArea } from '@/test/factories.ts';
 import type { Server } from 'node:http';
 import type { GeofenceEvent } from '@/domain/events.ts';
 import type { VisitedPlace } from '@/application/infer-visited-places.ts';
+import type { LocationPayload } from '@/domain/types.ts';
 
 const TEST_PORT = 0; // let OS pick an available port
 
@@ -32,6 +33,16 @@ const emptyDay = (userId: string, date: string, timeZone: string): DayTimeline =
   timeZone,
   day: zonedDayRange(date, timeZone),
   entries: [],
+});
+/** The fixes the location history holds; filtered by range like the real stores. */
+let storedLocations: LocationPayload[] = [];
+const listLocations = mock(async function* (
+  _userId: string,
+  range: { from?: number; to?: number } = {},
+): AsyncIterable<LocationPayload> {
+  for (const location of storedLocations) {
+    if (location.tst >= (range.from ?? 0) && location.tst <= (range.to ?? Infinity)) yield location;
+  }
 });
 const dayTimeline = mock(
   async (userId: string, day: { date: string; timeZone: string }): Promise<DayTimeline> =>
@@ -53,6 +64,7 @@ beforeAll(async () => {
     recompute: async () => ({ locations: 10, before: 2, after: 4 }),
     visitedPlaces,
     dayTimeline,
+    locations: { listLocations },
     logger: new ConsoleLogger(),
     metrics: new PrometheusMetricsCollector(),
   };
@@ -95,6 +107,8 @@ beforeEach(() => {
   visitedPlaces.mockImplementation(async () => []);
   dayTimeline.mockReset();
   dayTimeline.mockImplementation(async (userId, day) => emptyDay(userId, day.date, day.timeZone));
+  storedLocations = [];
+  listLocations.mockClear();
 });
 
 describe('GET /', () => {
@@ -453,7 +467,7 @@ describe('GET /fragments/moves', () => {
       html.match(/<script type="application\/json" id="moves-data">(.*?)<\/script>/s)![1]!,
     );
 
-  test('the page polls the moves fragment with the selected user and its own period', async () => {
+  test("the page polls the moves fragment with the selected user and the map's time frame", async () => {
     const html = await fetch(`${baseUrl}/`).then((res) => res.text());
 
     const tag = html.slice(
@@ -461,10 +475,11 @@ describe('GET /fragments/moves', () => {
       html.indexOf('>', html.indexOf('id="moves"')),
     );
     expect(tag).toContain('hx-get="/fragments/moves"');
-    expect(tag).toContain('hx-include="#user-scope, #moves-form"');
+    expect(tag).toContain('hx-include="#user-scope, #map-scope"');
     expect(tag).toContain('change from:#user-scope');
-    expect(tag).toContain('change from:#moves-form');
+    expect(tag).toContain('change from:#map-scope');
     expect(tag).toContain('hx-sync="this:replace"');
+    expect(html).not.toContain('id="moves-form"');
   });
 
   test("lists the user's moves, says where they are, and embeds the arrows for the map", async () => {
@@ -487,16 +502,23 @@ describe('GET /fragments/moves', () => {
     expect(data.featureCollection.features.length).toBe(4);
   });
 
-  test('counts only the chosen period, defaulting to 30 days', async () => {
+  test('counts only the chosen time frame, defaulting to the last 7 days, and still reads days=', async () => {
     areaEvents.listAreaEvents.mockImplementation(() => Promise.resolve(HISTORY));
     areaRepo.listAreas.mockResolvedValue([HOME, WORK]);
 
     const lastMonth = readMovesData(
-      await fetch(`${baseUrl}/fragments/moves?userId=AB`).then((res) => res.text()),
+      await fetch(`${baseUrl}/fragments/moves?userId=AB&days=30&tz=UTC`).then((res) => res.text()),
     );
     const lastWeek = readMovesData(
-      await fetch(`${baseUrl}/fragments/moves?userId=AB&days=7`).then((res) => res.text()),
+      await fetch(`${baseUrl}/fragments/moves?userId=AB&tz=UTC`).then((res) => res.text()),
     );
+    expect(
+      readMovesData(
+        await fetch(`${baseUrl}/fragments/moves?userId=AB&range=30d&tz=UTC`).then((res) =>
+          res.text(),
+        ),
+      ).rows,
+    ).toEqual(lastMonth.rows);
     areaRepo.listAreas.mockImplementation(() => Promise.resolve([]));
 
     // Work → Home arrived 29 days ago, inside the default period; Home → Work 40 days ago is not.
@@ -519,6 +541,68 @@ describe('GET /fragments/moves', () => {
     expect(html).toContain('Select a user');
     expect(readMovesData(html)).toBeNull();
     expect(areaEvents.listAreaEvents).not.toHaveBeenCalled();
+  });
+
+  test("lists the time frame's trips newest first, each pointing at its arrow", async () => {
+    areaEvents.listAreaEvents.mockImplementation(() => Promise.resolve(HISTORY));
+    areaRepo.listAreas.mockResolvedValueOnce([HOME, WORK]);
+
+    const html = await fetch(`${baseUrl}/fragments/moves?userId=AB&range=all&tz=UTC`).then((res) =>
+      res.text(),
+    );
+
+    expect(html).toContain('Trips <span class="move-trips-count">3</span>');
+    const data = readMovesData(html);
+    expect(data.trips.map((trip: { fromLabel: string }) => trip.fromLabel)).toEqual([
+      'Home',
+      'Work <b>',
+      'Home',
+    ]);
+    const edgeIds = data.rows.map((row: { edgeId: string }) => row.edgeId);
+    expect(edgeIds).toContain(data.trips[0].edgeId);
+    expect(html).toContain(`class="trip-locate" data-edge-id="${data.trips[0].edgeId}"`);
+    expect(html).not.toContain('Work <b>');
+  });
+
+  test('a past custom range reads events up to its end, but says where the user is now', async () => {
+    const day = (offset: number) =>
+      new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+    const from = day(-41);
+    const to = day(-39);
+    areaEvents.listAreaEvents.mockImplementation((_userId: string, options: { before?: number }) =>
+      Promise.resolve(
+        options.before === undefined
+          ? HISTORY
+          : HISTORY.filter((event) => event.tst < options.before!),
+      ),
+    );
+    areaRepo.listAreas.mockResolvedValueOnce([HOME, WORK]);
+
+    const html = await fetch(
+      `${baseUrl}/fragments/moves?userId=AB&range=custom&from=${from}&to=${to}&tz=UTC`,
+    ).then((res) => res.text());
+
+    const before =
+      Date.UTC(
+        ...((to.split('-').map(Number) as [number, number, number]).map((part, index) =>
+          index === 1 ? part - 1 : index === 2 ? part + 1 : part,
+        ) as [number, number, number]),
+      ) / 1000;
+    expect(areaEvents.listAreaEvents).toHaveBeenCalledWith('AB', { limit: 5_000, before });
+    expect(areaEvents.listAreaEvents).toHaveBeenCalledWith('AB', { limit: 500 });
+    const data = readMovesData(html);
+    // Home → Work 40 days ago is in the range; the later moves are not.
+    expect(data.rows.map((row: { count: number }) => row.count)).toEqual([1]);
+    expect(html).toContain('At Work &lt;b&gt; since');
+  });
+
+  test('rejects a custom range that ends before it starts', async () => {
+    const res = await fetch(
+      `${baseUrl}/fragments/moves?userId=AB&range=custom&from=2026-11-08&to=2026-11-07`,
+    );
+
+    expect(res.status).toBe(422);
+    expect(await res.text()).toContain('The from date must be on or before the to date.');
   });
 
   test('rejects an over-long user or an unknown period', async () => {
@@ -682,6 +766,149 @@ describe('GET /fragments/timeline', () => {
     expect(res.status).toBe(503);
     expect(html).toContain('Could not build the timeline');
     expect(html).not.toContain('timeline-data');
+  });
+});
+
+describe('GET /fragments/points', () => {
+  const location = (tst: number, lon: number): LocationPayload => ({
+    _type: 'location',
+    tid: 'AB',
+    lat: 42.36,
+    lon,
+    tst,
+  });
+  const readPointsData = (html: string) =>
+    JSON.parse(
+      html.match(/<script type="application\/json" id="points-data">(.*?)<\/script>/s)![1]!,
+    );
+
+  test('the page loads the points fragment only on request, with the user and time frame', async () => {
+    const html = await fetch(`${baseUrl}/`).then((res) => res.text());
+
+    const tag = html.slice(
+      html.indexOf('id="points"'),
+      html.indexOf('>', html.indexOf('id="points"')),
+    );
+    expect(tag).toContain('hx-get="/fragments/points"');
+    expect(tag).toContain('hx-include="#user-scope, #map-scope"');
+    expect(tag).toContain('hx-trigger="refresh"');
+  });
+
+  test("draws a custom range's fixes, both end days included, in the viewer's zone", async () => {
+    const day = (date: string, hour: number) => Date.UTC(2026, 10, Number(date), hour) / 1000;
+    storedLocations = [
+      location(day('1', 3), -71.1), // Oct 31 at 11 PM in New York: before the range
+      location(day('1', 5), -71.06),
+      location(day('7', 23), -71.05),
+      location(day('8', 6), -71.04), // Nov 8 at 1 AM in New York: after it
+    ];
+
+    const res = await fetch(
+      `${baseUrl}/fragments/points?userId=AB&range=custom&from=2026-11-01&to=2026-11-07&tz=America%2FNew_York`,
+    );
+    const html = await res.text();
+
+    expect(res.status).toBe(200);
+    expect(listLocations).toHaveBeenCalledWith('AB', {
+      from: Date.UTC(2026, 10, 1, 4) / 1000,
+      to: Date.UTC(2026, 10, 8, 5) / 1000 - 1,
+    });
+    expect(html).toContain('2 points.');
+    expect(html).toContain('From Sun, Nov 1, 1:00 AM to Sat, Nov 7, 6:00 PM.');
+    const data = readPointsData(html);
+    expect(data.userId).toBe('AB');
+    expect(data.total).toBe(2);
+    // The line, then a dot per fix.
+    expect(
+      data.featureCollection.features.map((f: { geometry: { type: string } }) => f.geometry.type),
+    ).toEqual(['LineString', 'Point', 'Point']);
+    expect(html).toContain('class="points-frame');
+  });
+
+  test('all time reads every fix and thins past 5,000, saying how many there are', async () => {
+    storedLocations = Array.from({ length: 6_000 }, (_, index) => location(1_000 + index, -71));
+
+    const html = await fetch(`${baseUrl}/fragments/points?userId=AB&range=all`).then((res) =>
+      res.text(),
+    );
+
+    expect(listLocations).toHaveBeenCalledWith('AB', {});
+    expect(html).toContain('Showing 5,000 of 6,000 points');
+    expect(html).toContain('data-thinned="true"');
+    expect(readPointsData(html).shown).toBe(5_000);
+  });
+
+  test('says so when the time frame has no fixes, still clearing the map', async () => {
+    const html = await fetch(`${baseUrl}/fragments/points?userId=AB&range=today`).then((res) =>
+      res.text(),
+    );
+
+    expect(html).toContain('No locations in this time frame.');
+    expect(readPointsData(html).featureCollection.features).toEqual([]);
+  });
+
+  test('prompts for a user, and rejects a bad user or time frame', async () => {
+    const none = await fetch(`${baseUrl}/fragments/points?userId=`).then((res) => res.text());
+    const longUser = await fetch(`${baseUrl}/fragments/points?userId=${'A'.repeat(65)}`);
+    const badRange = await fetch(
+      `${baseUrl}/fragments/points?userId=AB&range=custom&from=2026-02-30&to=2026-03-01`,
+    );
+
+    expect(none).toContain('Select a user');
+    expect(readPointsData(none)).toBeNull();
+    expect(longUser.status).toBe(422);
+    expect(badRange.status).toBe(422);
+    expect(await badRange.text()).not.toContain('points-data');
+    expect(listLocations).not.toHaveBeenCalled();
+  });
+
+  test('shows a retry message without map data when the history cannot be read', async () => {
+    listLocations.mockImplementationOnce(() => ({
+      [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(new Error('db down')) }),
+    }));
+
+    const res = await fetch(`${baseUrl}/fragments/points?userId=AB`);
+    const html = await res.text();
+
+    expect(res.status).toBe(503);
+    expect(html).toContain('Could not load points');
+    expect(html).not.toContain('points-data');
+  });
+});
+
+describe('GET / map view and time frame', () => {
+  test('defaults to the Trips view and the last 7 days', async () => {
+    const html = await fetch(`${baseUrl}/`).then((res) => res.text());
+
+    expect(html).toContain('<input type="radio" name="view" value="trips" checked />');
+    expect(html).toContain('<option value="7d" selected>Last 7 days</option>');
+    expect(html).toContain('<div id="map-custom-range" class="map-custom-range" hidden>');
+    expect(html).toMatch(/id="moves-panel" aria-labelledby="moves-heading">/);
+    expect(html).toMatch(/id="points-panel" aria-labelledby="points-heading" hidden>/);
+  });
+
+  test('restores the view and a custom range from the URL', async () => {
+    const html = await fetch(
+      `${baseUrl}/?user=AB&view=points&range=custom&from=2026-11-01&to=2026-11-07`,
+    ).then((res) => res.text());
+
+    expect(html).toContain('<input type="radio" name="view" value="points" checked />');
+    expect(html).toContain('<option value="custom" selected>Custom…</option>');
+    expect(html).toContain('name="from" id="map-from" value="2026-11-01"');
+    expect(html).toContain('name="to" id="map-to" value="2026-11-07"');
+    expect(html).toMatch(/id="moves-panel" aria-labelledby="moves-heading" hidden>/);
+    expect(html).toMatch(/id="points-panel" aria-labelledby="points-heading">/);
+  });
+
+  test('an invalid range in the URL falls back to the default and says so', async () => {
+    const res = await fetch(`${baseUrl}/?range=custom&from=2026-11-08&to=2026-11-01`);
+    const html = await res.text();
+
+    expect(res.status).toBe(200);
+    expect(html).toContain('<option value="7d" selected>Last 7 days</option>');
+    expect(html).toContain(
+      'That time frame couldn&#39;t be used (the from date must be on or before the to date), so the map shows the last 7 days.',
+    );
   });
 });
 
