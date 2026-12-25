@@ -152,6 +152,11 @@ test('dashboard place drill-down and return preserve the selected dates', async 
   try {
     const dashboard = await page('/visit-dashboard?userId=AB&from=1970-01-01&to=1970-01-01&tz=UTC');
     expect(dashboard.body.textContent).toContain('Partial history');
+    const areaId = 'Courts & "Club" <West>';
+    const filtered = await page('?' + new URLSearchParams({ userId: 'AB', areaId }));
+    const selected = filtered.querySelector('select[name=areaId] option[selected]');
+    expect(selected?.getAttribute('value')).toBe(areaId);
+    expect(selected?.textContent).toBe(areaId);
     const drill = await page(
       dashboard.querySelector('a[href*="place=Courts"]')!.getAttribute('href')!,
     );
