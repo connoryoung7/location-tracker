@@ -326,6 +326,7 @@ export type AreaCategory = {
 
 /** State handed from a committed replay to the next live location. */
 export type GeofenceReplayState = {
+  lastEvaluatedAt?: number;
   inside: string[];
   pending: [string, number][];
 };
@@ -441,4 +442,23 @@ export type RouteRuleFiring = {
   arrivedAt: number;
   /** When the notification was sent (Unix epoch seconds). */
   firedAt: number;
+};
+
+export type AreaVisit = {
+  userId: string;
+  areaId: string;
+  areaName: string;
+  enteredAt: number | null;
+  exitedAt: number | null;
+  status: 'closed' | 'open' | 'diagnostic';
+  entryEventId: number | null;
+  exitEventId: number | null;
+  flags: string[];
+};
+
+export type ObservationCoverage = {
+  earliest: number | null;
+  latest: number | null;
+  first: number | null;
+  last: number | null;
 };

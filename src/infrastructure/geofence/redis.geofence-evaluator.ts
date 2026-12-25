@@ -1,7 +1,7 @@
 import type { RedisClient } from 'bun';
 import type { GeofenceReplayState } from '@/domain/types.ts';
 import type { GeofenceEvaluator } from '@/domain/ports.ts';
-import type { GeofenceEvent } from '@/domain/events.ts';
+import { LateLocationError, type GeofenceEvent } from '@/domain/events.ts';
 import {
   areaMaxRadiusKey,
   areaMetaKey,
@@ -33,13 +33,16 @@ export class RedisGeofenceEvaluator implements GeofenceEvaluator {
     await this.redis.send('EVAL', [
       `
       local state = cjson.decode(ARGV[1])
-      redis.call('DEL', KEYS[1], KEYS[2])
+      redis.call('DEL', KEYS[1], KEYS[2], KEYS[4])
+      if state.lastEvaluatedAt then redis.call('SET', KEYS[3], state.lastEvaluatedAt) end
       for _, id in ipairs(state.inside) do redis.call('SADD', KEYS[1], id) end
       for _, pair in ipairs(state.pending) do redis.call('HSET', KEYS[2], pair[1], pair[2]) end
     `,
-      '2',
+      '4',
       geofenceInsideKey(userId),
       geofencePendingExitKey(userId),
+      `geofence:last:${userId}`,
+      `geofence:reconcile:${userId}`,
       JSON.stringify(state),
     ]);
   }
@@ -51,10 +54,15 @@ export class RedisGeofenceEvaluator implements GeofenceEvaluator {
       areaMaxRadiusKey(userId),
       geofenceInsideKey(userId),
       geofencePendingExitKey(userId),
+      `geofence:last:${userId}`,
+      `geofence:reconcile:${userId}`,
     ];
     const args = [userId, String(lon), String(lat), String(tst), String(this.thresholdSeconds)];
 
-    const rawEvents = (await evalGeofenceScript(this.redis, keys, args)) as RawEvent[];
+    const rawEvents = (await evalGeofenceScript(this.redis, keys, args)) as
+      | RawEvent[]
+      | 'reconcile';
+    if (rawEvents === 'reconcile') throw new LateLocationError();
 
     return rawEvents.map(([type, areaId, areaName, eventLat, eventLon, eventTst]) => {
       const base = {

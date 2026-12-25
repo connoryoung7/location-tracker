@@ -1,5 +1,6 @@
 import type {
   Address,
+  ObservationCoverage,
   Area,
   AreaCategory,
   AreaCategoryColor,
@@ -15,7 +16,7 @@ import type {
 import type { DomainEvent, GeofenceEvent } from '@/domain/events.ts';
 
 export interface LocationService {
-  saveLocation(payload: LocationPayload): void | Promise<void>;
+  saveLocation(payload: LocationPayload): void | boolean | Promise<void | boolean>;
   saveTransition(payload: TransitionPayload): void | Promise<void>;
   saveWaypoint(payload: WaypointPayload): void | Promise<void>;
 }
@@ -30,7 +31,7 @@ export interface UserLock {
 }
 
 export interface LocationRepository {
-  saveLocation(payload: LocationPayload): void | Promise<void>;
+  saveLocation(payload: LocationPayload): void | boolean | Promise<void | boolean>;
   saveTransition(payload: TransitionPayload): void | Promise<void>;
   saveWaypoint(payload: WaypointPayload): void | Promise<void>;
   saveAddress(lat: number, lon: number, address: Address): void | Promise<void>;
@@ -197,4 +198,13 @@ export interface RouteRuleRepository {
 
 export interface TrackedUserRepository {
   listUserIds(): Promise<string[]>;
+}
+
+export interface VisitRepository {
+  streamAreaEvents(
+    userId: string,
+    from?: number,
+    to?: number,
+  ): AsyncIterable<GeofenceEvent & { id: number }>;
+  observationCoverage(userId: string, from: number, to: number): Promise<ObservationCoverage>;
 }

@@ -44,3 +44,19 @@ test('adding area categories keeps every existing area, uncategorised', async ()
   expect(db.query('SELECT COUNT(*) AS count FROM area_categories').get()).toEqual({ count: 0 });
   db.close();
 });
+
+test('visit identity migration retains the first copy of each fix and event', async () => {
+  const db = new Database(':memory:');
+  try {
+    migrate(drizzle(db), { migrationsFolder: await migrationsBefore('0009_visit_identity') });
+    db.run("INSERT INTO locations (tid,tst,lat,lon) VALUES ('u',1,2,3),('u',1,2,3),('u',1,2,4)");
+    db.run(
+      "INSERT INTO area_events (user_id,area_id,type,tst,lat,lon) VALUES ('u','a','area.entered',1,2,3),('u','a','area.entered',1,2,3)",
+    );
+    runMigrations(db);
+    expect(db.query('SELECT id FROM locations ORDER BY id').all()).toEqual([{ id: 1 }, { id: 3 }]);
+    expect(db.query('SELECT id FROM area_events').all()).toEqual([{ id: 1 }]);
+  } finally {
+    db.close();
+  }
+});

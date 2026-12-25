@@ -27,7 +27,10 @@ export const locations = sqliteTable(
     created_at: text('created_at').default(sql`(datetime('now'))`),
   },
   // Every read is one user's fixes over a time frame, in time order.
-  (table) => [index('locations_tid_tst_idx').on(table.tid, table.tst)],
+  (table) => [
+    index('locations_tid_tst_idx').on(table.tid, table.tst),
+    uniqueIndex('locations_identity').on(table.tid, table.tst, table.lat, table.lon),
+  ],
 );
 
 export const waypoints = sqliteTable('waypoints', {
@@ -139,7 +142,10 @@ export const area_events = sqliteTable(
     created_at: text('created_at').default(sql`(datetime('now'))`),
   },
   // The events panel reads one user's newest events.
-  (table) => [index('area_events_user_id_tst_idx').on(table.user_id, table.tst)],
+  (table) => [
+    index('area_events_user_id_tst_idx').on(table.user_id, table.tst),
+    uniqueIndex('area_events_identity').on(table.user_id, table.area_id, table.type, table.tst),
+  ],
 );
 
 /**
