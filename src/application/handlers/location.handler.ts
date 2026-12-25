@@ -1,4 +1,4 @@
-import type { GeofenceEvent } from '@/domain/events.ts';
+import { LateLocationError, type GeofenceEvent } from '@/domain/events.ts';
 import type { LocationPayload } from '@/domain/types.ts';
 import type {
   EventPublisher,
@@ -15,6 +15,7 @@ export async function handleLocation(
   deps: {
     repo: LocationRepository;
     userLock?: UserLock;
+    reconcile?: (userId: string) => Promise<unknown>;
     replayState?: ReplayStateRepository;
     logger: Logger;
     reverseGeocoder: Geocoder;
@@ -28,6 +29,7 @@ export async function handleLocation(
     areaMoves?: (userId: string, events: GeofenceEvent[]) => Promise<unknown>;
   },
 ): Promise<void> {
+  const isDuplicate = (await deps.repo.saveLocation(payload)) === false;
   deps.logger.info(`Location received for tid=${payload.tid}`);
   deps.reverseGeocoder
     .reverseGeocode(payload.lat, payload.lon)
@@ -40,9 +42,10 @@ export async function handleLocation(
     .catch((err) => {
       deps.logger.error(`Reverse geocode failed: ${err}`);
     });
-  await deps.repo.saveLocation(payload);
+
   const ingest = async () => {
     try {
+      let needsEvaluation = !isDuplicate;
       if (deps.replayState) {
         const state = await deps.replayState.readReplayState(payload.tid);
         if (state) {
@@ -50,8 +53,10 @@ export async function handleLocation(
             throw new Error('Geofence state restoration is unavailable');
           await deps.geofence.restoreState(payload.tid, state);
           await deps.replayState.clearReplayState(payload.tid);
+          needsEvaluation = !isDuplicate || payload.tst > (state.lastEvaluatedAt ?? -1);
         }
       }
+      if (!needsEvaluation) return;
       const events = await deps.geofence.evaluate(
         payload.tid,
         payload.lon,
@@ -68,6 +73,10 @@ export async function handleLocation(
         deps.logger.error(`Checking moves and route rules failed: ${err}`);
       }
     } catch (err) {
+      if (err instanceof LateLocationError && deps.reconcile) {
+        await deps.reconcile(payload.tid);
+        return;
+      }
       deps.logger.error(`Geofence evaluation failed: ${err}`);
     }
   };

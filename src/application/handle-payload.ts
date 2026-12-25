@@ -20,6 +20,7 @@ import { handleFallback } from '@/application/handlers/fallback.handler.ts';
 export interface Deps {
   repo: LocationRepository;
   userLock?: UserLock;
+  reconcile?: (userId: string) => Promise<unknown>;
   replayState?: ReplayStateRepository;
   logger: Logger;
   decryptor: PayloadDecryptor;

@@ -1,3 +1,4 @@
+import type { ObservationCoverage } from '@/domain/types.ts';
 import type { Database } from 'bun:sqlite';
 import type {
   Address,
@@ -68,25 +69,28 @@ export class SqliteLocationRepository
     );
   }
 
-  saveLocation(payload: LocationPayload): void | Promise<void> {
+  saveLocation(payload: LocationPayload): boolean | Promise<boolean> {
     // Another live request must not join an in-flight replay transaction.
     if (this.db.inTransaction) return this.queue.then(() => this.saveLocation(payload));
-    this.db.run(
-      `INSERT INTO locations (lat, lon, tst, tid, acc, alt, batt, vel, conn, tag, topic)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        payload.lat,
-        payload.lon,
-        payload.tst,
-        payload.tid,
-        payload.acc ?? null,
-        payload.alt ?? null,
-        payload.batt ?? null,
-        payload.vel ?? null,
-        payload.conn ?? null,
-        payload.tag ?? null,
-        payload.topic ?? null,
-      ],
+    return (
+      this.db
+        .query(
+          `INSERT INTO locations (lat, lon, tst, tid, acc, alt, batt, vel, conn, tag, topic)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+        )
+        .run(
+          payload.lat,
+          payload.lon,
+          payload.tst,
+          payload.tid,
+          payload.acc ?? null,
+          payload.alt ?? null,
+          payload.batt ?? null,
+          payload.vel ?? null,
+          payload.conn ?? null,
+          payload.tag ?? null,
+          payload.topic ?? null,
+        ).changes > 0
     );
   }
 
@@ -147,7 +151,7 @@ export class SqliteLocationRepository
 
   saveAreaEvent(event: GeofenceEvent): void {
     this.db.run(
-      `INSERT INTO area_events (type, user_id, area_id, area_name, lat, lon, tst)
+      `INSERT OR IGNORE INTO area_events (type, user_id, area_id, area_name, lat, lon, tst)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
       [
         event._type,
@@ -216,6 +220,27 @@ export class SqliteLocationRepository
     return rows.map(toGeofenceEvent);
   }
 
+  async observationCoverage(userId: string, from: number, to: number) {
+    return this.db
+      .query(
+        `SELECT MIN(tst) AS earliest, MAX(tst) AS latest, MIN(CASE WHEN tst >= ? AND tst < ? THEN tst END) AS first, MAX(CASE WHEN tst >= ? AND tst < ? THEN tst END) AS last FROM locations WHERE tid = ?`,
+      )
+      .get(from, to, from, to, userId) as ObservationCoverage;
+  }
+  async *streamAreaEvents(userId: string, from = 0, to = 2147483648) {
+    const statement = this.db.prepare(
+      'SELECT * FROM area_events WHERE user_id=? AND tst>=? AND tst<? ORDER BY tst,id',
+    );
+    try {
+      for (const row of statement.iterate(userId, from, to) as Iterable<
+        AreaEventRow & { id: number }
+      >) {
+        yield { ...toGeofenceEvent(row), id: row.id };
+      }
+    } finally {
+      statement.finalize();
+    }
+  }
   async listUserIds(): Promise<string[]> {
     const rows = this.db
       .query(

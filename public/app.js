@@ -850,3 +850,11 @@ toneFromResponses(document, 'recompute-result');
 
 // Used lazily (by the user switch above), so declaring it last is fine.
 const confirmDialog = createConfirmDialog(document);
+
+document.querySelector('#visit-dashboard-link')?.addEventListener('click', (event) => {
+  const params = new URLSearchParams(location.search);
+  params.set('userId', document.querySelector('#user-select').value);
+  params.set('tz', Intl.DateTimeFormat().resolvedOptions().timeZone);
+  event.currentTarget.href = '/visit-dashboard?' + params;
+  document.querySelector('#visit-loading').textContent = 'Loading visits…';
+});

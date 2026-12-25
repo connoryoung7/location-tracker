@@ -216,7 +216,7 @@ describe.skipIf(!url)('Postgres replay crash recovery', () => {
       };
       await recomputeAreaEvents(userId, deps);
       const committed = await repo.replayState.readReplayState(userId);
-      expect(committed).toEqual(state);
+      expect(committed).toEqual({ ...state, lastEvaluatedAt: 10 });
       const payload = { _type: 'location' as const, tid: userId, lat: 0, lon: 1, tst: 40 };
       const ingestion = {
         repo,
@@ -251,3 +251,35 @@ describe.skipIf(!url)('Postgres replay crash recovery', () => {
     }
   });
 });
+
+test.skipIf(!url)(
+  'Postgres identity migration removes legacy copies and concurrent inserts keep one fix',
+  async () => {
+    const sql = new SQL(url!);
+    const repo = new PostgresLocationRepository(sql);
+    try {
+      await repo.migrate();
+      await sql.begin(async (tx) => {
+        await tx`DROP INDEX locations_identity`;
+        await tx`DROP INDEX area_events_identity`;
+        await tx`INSERT INTO locations(tid,tst,lat,lon) VALUES ('migration',1,0,0),('migration',1,0,0)`;
+        await tx`INSERT INTO area_events(user_id,area_id,type,tst,lat,lon) VALUES ('migration','a','area.entered',1,0,0),('migration','a','area.entered',1,0,0)`;
+      });
+      const [first] = await sql`SELECT min(id) AS id FROM locations WHERE tid='migration'`;
+      await repo.migrate();
+      const survivors = await sql`SELECT id FROM locations WHERE tid='migration'`;
+      expect([...survivors]).toEqual([first]);
+      expect(await repo.listAreaEvents('migration')).toHaveLength(1);
+      const fix = { _type: 'location' as const, tid: 'migration', tst: 2, lat: 0, lon: 0 };
+      expect(
+        (await Promise.all(Array.from({ length: 8 }, () => repo.saveLocation(fix)))).filter(
+          Boolean,
+        ),
+      ).toHaveLength(1);
+    } finally {
+      await sql`DELETE FROM locations WHERE tid='migration'`;
+      await sql`DELETE FROM area_events WHERE user_id='migration'`;
+      await sql.close();
+    }
+  },
+);

@@ -64,6 +64,13 @@
       "when": 1796780185196,
       "tag": "0008_sloppy_mercury",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1798234238801,
+      "tag": "0009_visit_identity",
+      "breakpoints": true
     }
   ]
 }
