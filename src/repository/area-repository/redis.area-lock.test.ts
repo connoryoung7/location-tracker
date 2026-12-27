@@ -2,16 +2,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from 'b
 import { RedisClient } from 'bun';
 import { AreaLockBusyError, RedisAreaLock } from '@/repository/area-repository/redis.area-lock.ts';
 import { mockLogger } from '@/test/mocks.ts';
+import { redisTestUrl } from '@/test/services.ts';
 
-// Defaults to db index 1 so the FLUSHDB below cannot wipe the dev Redis (db 0).
-const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379/1';
-
-describe('RedisAreaLock', () => {
+describe.skipIf(!redisTestUrl)('RedisAreaLock', () => {
   let redis: RedisClient;
   let lock: RedisAreaLock;
 
   beforeAll(async () => {
-    redis = new RedisClient(REDIS_URL);
+    redis = new RedisClient(redisTestUrl!);
     await redis.connect();
   });
 

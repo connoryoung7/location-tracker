@@ -13,9 +13,17 @@ import {
   mockEventPublisher,
 } from '@/test/mocks.ts';
 import type { GeofenceEvent } from '@/domain/events.ts';
+import { describeLocationRepositoryContract } from '@/repository/location-repository/location-repository.contract.ts';
+import { openPostgresBackend } from '@/test/repository-backends.ts';
+import { postgresTestUrl, redisTestUrl } from '@/test/services.ts';
 
 // Use a dedicated throwaway database: this suite clears its tables.
-const url = process.env.TEST_POSTGRES_URL;
+const url = postgresTestUrl;
+
+describe.skipIf(!url)('Postgres', () => {
+  describeLocationRepositoryContract('Postgres', () => openPostgresBackend(url!));
+});
+
 describe.skipIf(!url)('Postgres replay crash recovery', () => {
   let sql: SQL;
   let repo: PostgresLocationRepository;
@@ -39,21 +47,6 @@ describe.skipIf(!url)('Postgres replay crash recovery', () => {
   });
   afterAll(async () => {
     await sql.close();
-  });
-
-  test("lists one user's area events newest first, up to the limit", async () => {
-    await repo.saveAreaEvent(event);
-    await repo.saveAreaEvent({ ...event, _type: 'area.exited', areaName: 'Home', tst: 3 });
-    await repo.saveAreaEvent({ ...event, tst: 2 });
-    await repo.saveAreaEvent({ ...event, userId: 'v', tst: 4 });
-
-    expect(await repo.listAreaEvents('u', { limit: 2 })).toEqual([
-      { ...event, _type: 'area.exited', areaName: 'Home', tst: 3 },
-      { ...event, tst: 2 },
-    ]);
-    expect(await repo.listAreaEvents('u')).toHaveLength(3);
-    // Strictly before: the event at 2 itself is left out.
-    expect(await repo.listAreaEvents('u', { before: 2 })).toEqual([event]);
   });
 
   test('replacement and replay state roll back together on failure', async () => {
@@ -161,18 +154,6 @@ describe.skipIf(!url)('Postgres replay crash recovery', () => {
     }
   });
 
-  test('user discovery includes area-only owners and trackers without areas', async () => {
-    const owner = crypto.randomUUID();
-    await repo.saveLocation({ _type: 'location', tid: 'AB', lat: 0, lon: 0, tst: 1 });
-    await repo.saveLocation({ _type: 'location', tid: 'AB', lat: 0, lon: 0, tst: 2 });
-    await sql`INSERT INTO areas (id, user_id, name, lat, lon, radius) VALUES (${owner}, ${owner}, 'Home', 0, 0, 100)`;
-    try {
-      expect((await repo.listUserIds()).sort()).toEqual([owner, 'AB'].sort());
-    } finally {
-      await sql`DELETE FROM areas WHERE id = ${owner}`;
-    }
-  });
-
   test('history pages include tied timestamps and respect user and range', async () => {
     await sql`INSERT INTO locations (lat, lon, tst, tid)
       SELECT 0, n, 10, 'u' FROM generate_series(1, 1005) AS n`;
@@ -189,67 +170,72 @@ describe.skipIf(!url)('Postgres replay crash recovery', () => {
     expect(index?.indexdef).toContain('(tid, tst)');
   });
 
-  test('committed handoff survives Redis failure and restores pending exit on retry', async () => {
-    const redis = new RedisClient(process.env.REDIS_URL ?? 'redis://localhost:6379/1');
-    const userId = crypto.randomUUID();
-    const area = { id: 'a', userId, name: 'Home', lat: 0, lon: 0, radius: 100 };
-    const areaRepo = mockAreaRepository();
-    areaRepo.listAreas.mockResolvedValue([area]);
-    const logger = mockLogger();
-    const projection = new RedisAreaProjection(redis);
-    const live = new RedisGeofenceEvaluator(redis, 30);
-    try {
-      await projection.applyArea(area);
-      for (const [tst, lon] of [
-        [1, 0],
-        [10, 1],
-      ]) {
-        await repo.saveLocation({ _type: 'location', tid: userId, lat: 0, lon: lon!, tst: tst! });
-      }
-      const deps = {
-        userLock: repo,
-        repo,
-        areaRepo,
-        logger,
-        metrics: mockMetricsCollector(),
-        thresholdSeconds: 30,
-      };
-      await recomputeAreaEvents(userId, deps);
-      const committed = await repo.replayState.readReplayState(userId);
-      expect(committed).toEqual({ ...state, lastEvaluatedAt: 10 });
-      const payload = { _type: 'location' as const, tid: userId, lat: 0, lon: 1, tst: 40 };
-      const ingestion = {
-        repo,
-        userLock: repo,
-        replayState: repo.replayState,
-        logger,
-        reverseGeocoder: mockGeocoder(),
-        eventPublisher: mockEventPublisher(),
-        geofence: live,
-      };
-      await handleLocation(payload, {
-        ...ingestion,
-        geofence: {
-          evaluate: live.evaluate.bind(live),
-          restoreState: async () => {
-            throw new Error('Redis down');
+  test.skipIf(!redisTestUrl)(
+    'committed handoff survives Redis failure and restores pending exit on retry',
+    async () => {
+      const redis = new RedisClient(redisTestUrl!);
+      const userId = crypto.randomUUID();
+      const area = { id: 'a', userId, name: 'Home', lat: 0, lon: 0, radius: 100 };
+      const areaRepo = mockAreaRepository();
+      areaRepo.listAreas.mockResolvedValue([area]);
+      const logger = mockLogger();
+      const projection = new RedisAreaProjection(redis);
+      const live = new RedisGeofenceEvaluator(redis, 30);
+      try {
+        await projection.applyArea(area);
+        for (const [tst, lon] of [
+          [1, 0],
+          [10, 1],
+        ]) {
+          await repo.saveLocation({ _type: 'location', tid: userId, lat: 0, lon: lon!, tst: tst! });
+        }
+        const deps = {
+          userLock: repo,
+          repo,
+          areaRepo,
+          logger,
+          metrics: mockMetricsCollector(),
+          thresholdSeconds: 30,
+        };
+        await recomputeAreaEvents(userId, deps);
+        const committed = await repo.replayState.readReplayState(userId);
+        expect(committed).toEqual({ ...state, lastEvaluatedAt: 10 });
+        const payload = { _type: 'location' as const, tid: userId, lat: 0, lon: 1, tst: 40 };
+        const ingestion = {
+          repo,
+          userLock: repo,
+          replayState: repo.replayState,
+          logger,
+          reverseGeocoder: mockGeocoder(),
+          eventPublisher: mockEventPublisher(),
+          geofence: live,
+        };
+        await handleLocation(payload, {
+          ...ingestion,
+          geofence: {
+            evaluate: live.evaluate.bind(live),
+            restoreState: async () => {
+              throw new Error('Redis down');
+            },
           },
-        },
-      });
-      expect(await repo.replayState.readReplayState(userId)).toEqual(committed);
-      expect(
-        Number((await sql`SELECT COUNT(*) AS count FROM locations WHERE tid = ${userId}`)[0].count),
-      ).toBe(3);
-      await handleLocation(payload, ingestion);
-      expect(ingestion.eventPublisher.publish).toHaveBeenCalledWith(
-        expect.objectContaining({ _type: 'area.exited' }),
-      );
-      expect(await repo.replayState.readReplayState(userId)).toBeUndefined();
-    } finally {
-      await projection.removeArea(userId, 'a');
-      redis.close();
-    }
-  });
+        });
+        expect(await repo.replayState.readReplayState(userId)).toEqual(committed);
+        expect(
+          Number(
+            (await sql`SELECT COUNT(*) AS count FROM locations WHERE tid = ${userId}`)[0].count,
+          ),
+        ).toBe(3);
+        await handleLocation(payload, ingestion);
+        expect(ingestion.eventPublisher.publish).toHaveBeenCalledWith(
+          expect.objectContaining({ _type: 'area.exited' }),
+        );
+        expect(await repo.replayState.readReplayState(userId)).toBeUndefined();
+      } finally {
+        await projection.removeArea(userId, 'a');
+        redis.close();
+      }
+    },
+  );
 });
 
 test.skipIf(!url)(

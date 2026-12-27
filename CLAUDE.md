@@ -37,6 +37,13 @@ Within the `src` folder:
     of storage layers. The classes within this folder should inherit a class within the
     codebase.
 
+## Data model
+
+`docs/data-model.md` says what is stored where and which records are authoritative (server `area_events`, not device
+`transitions`), that a `tid` is one person, that `(tid, tst, lat, lon)` identifies a fix and how late fixes are
+replayed. Read it before changing storage, geofencing or anything derived from them, and update it when a decision
+there changes.
+
 ## APIs
 
 - Use `express` for the HTTP server.

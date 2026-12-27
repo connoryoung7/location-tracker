@@ -26,6 +26,18 @@ seed-areas:
 test *args:
     bun test {{args}}
 
+# Run every test, Redis and Postgres suites included, against throwaway containers
+test-integration *args:
+    bun scripts/test-integration.ts {{args}}
+
+# Play a synthetic scenario through ingestion (`just simulate list` lists them)
+simulate *args:
+    bun scripts/simulate.ts {{args}}
+
+# Start the map UI on a throwaway database holding a synthetic week
+demo:
+    bun scripts/demo.ts
+
 # Run tests in watch mode
 test-watch:
     bun test --watch

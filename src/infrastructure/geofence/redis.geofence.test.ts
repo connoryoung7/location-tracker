@@ -14,20 +14,18 @@ import { mockLogger, mockNotificationSender } from '@/test/mocks.ts';
 import { stationaryCoordinates, walkingCoordinates } from '@/test/coordinates.ts';
 import type { EventPublisher } from '@/domain/ports.ts';
 import type { GeofenceEvent } from '@/domain/events.ts';
+import { redisTestUrl } from '@/test/services.ts';
 
-// Defaults to db index 1 so the FLUSHDB in beforeEach cannot wipe the dev
-// Redis (db 0), which persists real area data via --appendonly.
-const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379/1';
 const THRESHOLD_SECONDS = 60;
 
-describe('RedisAreaProjection + RedisGeofenceEvaluator', () => {
+describe.skipIf(!redisTestUrl)('RedisAreaProjection + RedisGeofenceEvaluator', () => {
   let redis: RedisClient;
   let areaRepo: RedisAreaProjection;
   let geofence: RedisGeofenceEvaluator;
   let userCounter = 0;
 
   beforeAll(() => {
-    redis = new RedisClient(REDIS_URL);
+    redis = new RedisClient(redisTestUrl!);
     areaRepo = new RedisAreaProjection(redis);
     geofence = new RedisGeofenceEvaluator(redis, THRESHOLD_SECONDS);
   });
@@ -306,7 +304,7 @@ describe('RedisAreaProjection + RedisGeofenceEvaluator', () => {
     // A subscribed connection can only ping/subscribe/unsubscribe, so the
     // subscriber needs its own connection separate from the one used to
     // evaluate/publish.
-    const subscriber = new RedisClient(REDIS_URL);
+    const subscriber = new RedisClient(redisTestUrl!);
     const received: string[] = [];
     await subscriber.subscribe('geofence:events', (message) => {
       received.push(message);
