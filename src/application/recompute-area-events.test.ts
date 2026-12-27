@@ -1,14 +1,20 @@
+import { handleLocation } from '@/application/handlers/location.handler.ts';
 import { expect, test } from 'bun:test';
 import type { GeofenceEvent } from '@/domain/events.ts';
 import { RedisClient } from 'bun';
 import { Database } from 'bun:sqlite';
 import { ReplayGeofence } from '@/application/replay-geofence.ts';
-import { recomputeAreaEvents } from '@/application/recompute-area-events.ts';
+import { recomputeAreaEvents, replayAreaHistory } from '@/application/recompute-area-events.ts';
 import { runMigrations } from '@/infrastructure/persistence/migrate.ts';
 import { SqliteLocationRepository } from '@/repository/location-repository/sqlite.repository.ts';
 import { RedisGeofenceEvaluator } from '@/infrastructure/geofence/redis.geofence-evaluator.ts';
 import { RedisAreaProjection } from '@/repository/area-repository/redis.projection.ts';
-import { mockAreaRepository, mockLogger, mockMetricsCollector } from '@/test/mocks.ts';
+import {
+  mockGeocoder,
+  mockAreaRepository,
+  mockLogger,
+  mockMetricsCollector,
+} from '@/test/mocks.ts';
 
 test('recompute is repeatable, preserves pending exits and isolates other users', async () => {
   const redis = new RedisClient(process.env.REDIS_URL ?? 'redis://localhost:6379/1');
@@ -109,6 +115,77 @@ test('replay matches Lua across overlapping areas and simultaneous enters/exits'
     }
   } finally {
     for (const area of areas) await projection.removeArea(userId, area.id);
+    redis.close();
+  }
+});
+
+test('shuffled and redelivered reference fixes converge to ordered replay', async () => {
+  const redis = new RedisClient(process.env.REDIS_URL ?? 'redis://localhost:6379/1');
+  const db = new Database(':memory:');
+  runMigrations(db);
+  const repo = new SqliteLocationRepository(db);
+  const projection = new RedisAreaProjection(redis);
+  const geofence = new RedisGeofenceEvaluator(redis, 0);
+  try {
+    for (let seed = 1; seed <= 20; seed++) {
+      const userId = crypto.randomUUID();
+      const areas = ['Home', 'Courts'].map((name, i) => ({
+        id: name,
+        name,
+        userId,
+        lat: 0,
+        lon: i,
+        radius: 100,
+      }));
+      const areaRepo = mockAreaRepository();
+      areaRepo.listAreas.mockResolvedValue(areas);
+      for (const area of areas) await projection.applyArea(area);
+      const fixes = [
+        [420, 0],
+        [479, 2],
+        [480, 2],
+        [500, 1],
+        [501, 1],
+        [619, 2],
+        [620, 2],
+        [645, 0],
+      ].map(([minute, lon]) => ({
+        _type: 'location' as const,
+        tid: userId,
+        lat: 0,
+        lon: lon!,
+        tst: minute! * 60,
+      }));
+      const replay = new ReplayGeofence(areas, 0);
+      const expected = fixes.flatMap((f) => replay.evaluate(f)).reverse();
+      const delivery = [...fixes, ...fixes];
+      let random = seed;
+      for (let i = delivery.length - 1; i > 0; i--) {
+        random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
+        const j = random % (i + 1);
+        [delivery[i], delivery[j]] = [delivery[j]!, delivery[i]!];
+      }
+      for (const fix of delivery)
+        await handleLocation(fix, {
+          repo,
+          userLock: repo,
+          replayState: repo.replayState,
+          geofence,
+          logger: mockLogger(),
+          reverseGeocoder: mockGeocoder(),
+          eventPublisher: {
+            publish: async (event) => {
+              if (event._type === 'area.entered' || event._type === 'area.exited')
+                repo.saveAreaEvent(event);
+            },
+          },
+          reconcile: (id) => replayAreaHistory(id, { repo, areaRepo, thresholdSeconds: 0 }),
+        });
+      expect(await repo.listAreaEvents(userId)).toEqual(expected);
+      expect(await Array.fromAsync(repo.listLocations(userId))).toHaveLength(fixes.length);
+    }
+  } finally {
+    db.close();
     redis.close();
   }
 });

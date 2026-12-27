@@ -1,0 +1,13 @@
+.visit-dashboard {
+  max-width: 72rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 4vw, 3rem);
+}
+.visit-dashboard form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 1rem;
+  align-items: end;
+}
+.visit-dashboard .table-scroll { overflow-x: auto; }
+.visit-dashboard meter { width: min(12rem, 32vw); }

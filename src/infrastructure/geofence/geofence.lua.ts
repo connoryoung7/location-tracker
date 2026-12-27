@@ -29,6 +29,12 @@ local lon = tonumber(ARGV[2])
 local lat = tonumber(ARGV[3])
 local tst = tonumber(ARGV[4])
 local thresholdSeconds = tonumber(ARGV[5])
+local last = tonumber(redis.call('GET', KEYS[6]))
+if redis.call('EXISTS', KEYS[7]) == 1 or (last and tst < last) then
+  redis.call('SET', KEYS[7], '1')
+  return 'reconcile'
+end
+redis.call('SET', KEYS[6], tst)
 
 local events = {}
 

@@ -58,6 +58,7 @@ const app = createAppServer({
   // Categories live in the same store as the areas they group.
   areaCategories: createAreaCategoryRepository(store),
   users: repo,
+  visitRepository: repo,
   areaRepo,
   areaEvents: repo,
   locations: repo,

@@ -1,3 +1,5 @@
+import { registerVisitDashboard } from '@/infrastructure/http/visit-dashboard.ts';
+import type { VisitRepository } from '@/domain/ports.ts';
 import express from 'express';
 import escapeHtml from 'escape-html';
 import { dirname } from 'node:path';
@@ -95,6 +97,7 @@ import type {
  * event publisher).
  */
 export interface AppDeps {
+  visitRepository?: VisitRepository;
   users: TrackedUserRepository;
   recompute?: (userId: string) => Promise<{ locations: number; before: number; after: number }>;
   /** Works out where a user stopped within `range` (Unix epoch seconds). */
@@ -845,6 +848,7 @@ function renderPage(
         </form>
         <p id="user-status" class="notice user-status" data-tone="info" role="status"></p>
       </header>
+<a id="visit-dashboard-link" href="/visit-dashboard">Visit dashboard</a><span role="status" id="visit-loading"></span>
 ${renderMapScope(scope)}
 
       <section class="panel" aria-labelledby="areas-heading">
@@ -1112,6 +1116,12 @@ export function createAppServer(deps: AppDeps) {
   }
   app.use('/static', express.static(new URL('../../../public', import.meta.url).pathname));
 
+  registerVisitDashboard(
+    app,
+    deps.visitRepository,
+    (id) => parseUserId(id).kind === 'valid',
+    async (id) => deps.areaRepo.listAreas(id),
+  );
   app.get('/_metrics', async (_req, res) => {
     res.set('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
     res.send(await deps.metrics.getMetricsText());

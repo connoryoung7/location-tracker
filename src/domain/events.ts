@@ -44,3 +44,5 @@ export type DomainEvent = GeofenceEvent | AreaMovedEvent;
 export function isGeofenceEvent(event: DomainEvent): event is GeofenceEvent {
   return event._type === 'area.entered' || event._type === 'area.exited';
 }
+
+export class LateLocationError extends Error {}

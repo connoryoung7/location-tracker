@@ -1,3 +1,4 @@
+import type { ObservationCoverage } from '@/domain/types.ts';
 import type { SQL, TransactionSQL } from 'bun';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type {
@@ -54,8 +55,8 @@ export class PostgresLocationRepository
     this.pool = conn;
   }
 
-  async saveLocation(payload: LocationPayload): Promise<void> {
-    await this.conn`
+  async saveLocation(payload: LocationPayload): Promise<boolean> {
+    const rows = await this.conn`
       INSERT INTO locations (lat, lon, tst, tid, acc, alt, batt, vel, conn, tag, topic)
       VALUES (
         ${payload.lat},
@@ -69,8 +70,9 @@ export class PostgresLocationRepository
         ${payload.conn ?? null},
         ${payload.tag ?? null},
         ${payload.topic ?? null}
-      )
+      ) ON CONFLICT DO NOTHING RETURNING id
     `;
+    return rows.length > 0;
   }
 
   async saveTransition(payload: TransitionPayload): Promise<void> {
@@ -275,6 +277,19 @@ export class PostgresLocationRepository
     await this.conn`
       CREATE INDEX IF NOT EXISTS route_rule_firings_user_id_idx ON route_rule_firings (user_id)
     `;
+    await this.pool.begin(async (tx) => {
+      await tx`SELECT pg_advisory_xact_lock(67194712)`;
+      if (!(await tx`SELECT to_regclass('locations_identity') AS existing`)[0].existing) {
+        await tx`LOCK TABLE locations IN SHARE ROW EXCLUSIVE MODE`;
+        await tx`DELETE FROM locations WHERE id NOT IN (SELECT MIN(id) FROM locations GROUP BY tid, tst, lat, lon)`;
+        await tx`CREATE UNIQUE INDEX IF NOT EXISTS locations_identity ON locations (tid, tst, lat, lon)`;
+      }
+      if (!(await tx`SELECT to_regclass('area_events_identity') AS existing`)[0].existing) {
+        await tx`LOCK TABLE area_events IN SHARE ROW EXCLUSIVE MODE`;
+        await tx`DELETE FROM area_events WHERE id NOT IN (SELECT MIN(id) FROM area_events GROUP BY user_id, area_id, type, tst)`;
+        await tx`CREATE UNIQUE INDEX IF NOT EXISTS area_events_identity ON area_events (user_id, area_id, type, tst)`;
+      }
+    });
   }
 
   async saveAreaEvent(event: GeofenceEvent): Promise<void> {
@@ -288,7 +303,7 @@ export class PostgresLocationRepository
         ${event.lat},
         ${event.lon},
         ${event.tst}
-      )
+      ) ON CONFLICT DO NOTHING
     `;
   }
 
@@ -340,7 +355,7 @@ export class PostgresLocationRepository
           lon: event.lon,
           tst: event.tst,
         }));
-        await tx`INSERT INTO area_events ${tx(rows)}`;
+        await tx`INSERT INTO area_events ${tx(rows)} ON CONFLICT DO NOTHING`;
       }
       if (state) {
         await tx`INSERT INTO geofence_replay_state (user_id, state) VALUES (${userId}, ${state}::jsonb)
@@ -370,6 +385,25 @@ export class PostgresLocationRepository
     return rows.map(toGeofenceEvent);
   }
 
+  async observationCoverage(userId: string, from: number, to: number) {
+    const [row] = await this
+      .conn`SELECT MIN(tst) AS earliest, MAX(tst) AS latest, MIN(CASE WHEN tst >= ${from} AND tst < ${to} THEN tst END) AS first, MAX(CASE WHEN tst >= ${from} AND tst < ${to} THEN tst END) AS last FROM locations WHERE tid = ${userId}`;
+    return row as ObservationCoverage;
+  }
+  async *streamAreaEvents(userId: string, from = 0, to = 2147483648) {
+    let tst = from,
+      id = 0;
+    while (true) {
+      const rows = await this
+        .conn`SELECT * FROM area_events WHERE user_id=${userId} AND (tst,id)>(${tst},${id}) AND tst < ${to}::bigint ORDER BY tst,id LIMIT 512`;
+      if (!rows.length) return;
+      for (const row of rows) {
+        tst = row.tst;
+        id = row.id;
+        yield { ...toGeofenceEvent(row), id };
+      }
+    }
+  }
   async listUserIds(): Promise<string[]> {
     const rows = await this
       .conn`SELECT tid AS user_id FROM locations UNION SELECT user_id FROM areas ORDER BY user_id`;

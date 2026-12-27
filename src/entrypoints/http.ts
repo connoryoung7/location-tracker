@@ -1,3 +1,4 @@
+import { replayAreaHistory } from '@/application/recompute-area-events.ts';
 import { SQL } from 'bun';
 import { Database } from 'bun:sqlite';
 
@@ -108,6 +109,12 @@ if (config.postgresPassword !== undefined) {
   deps = {
     repo,
     userLock: repo,
+    reconcile: (userId) =>
+      replayAreaHistory(userId, {
+        repo,
+        areaRepo,
+        thresholdSeconds: config.geofenceExitThresholdSeconds,
+      }),
     replayState: repo.replayState,
     logger,
     decryptor,
@@ -128,6 +135,12 @@ if (config.postgresPassword !== undefined) {
   deps = {
     repo,
     userLock: repo,
+    reconcile: (userId) =>
+      replayAreaHistory(userId, {
+        repo,
+        areaRepo,
+        thresholdSeconds: config.geofenceExitThresholdSeconds,
+      }),
     replayState: repo.replayState,
     logger,
     decryptor,
