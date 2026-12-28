@@ -9,6 +9,7 @@ import { runMigrations } from '@/infrastructure/persistence/migrate.ts';
 import { summarizeTimeAtPlaces } from '@/application/summarize-time-at-places.ts';
 import { zonedDayRange } from '@/application/zoned-day.ts';
 import { registerVisitDashboard } from '@/infrastructure/http/visit-dashboard.ts';
+import { postgresTestUrl } from '@/test/services.ts';
 
 function sqlite() {
   const db = new Database(':memory:');
@@ -75,8 +76,8 @@ test('SQLite visit query contract', async () => {
     store.close();
   }
 });
-test.skipIf(!process.env.TEST_POSTGRES_URL)('Postgres visit query contract', async () => {
-  const repo = new PostgresLocationRepository(new SQL(process.env.TEST_POSTGRES_URL!));
+test.skipIf(!postgresTestUrl)('Postgres visit query contract', async () => {
+  const repo = new PostgresLocationRepository(new SQL(postgresTestUrl!));
   try {
     await repo.migrate();
     await contract(repo);

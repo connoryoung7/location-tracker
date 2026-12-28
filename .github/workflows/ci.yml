@@ -38,7 +38,9 @@ jobs:
           --health-retries 5
     env:
       TEST_POSTGRES_URL: postgres://postgres:test@localhost:5432/location_tracker_test
-      REDIS_URL: redis://localhost:6379/1
+      TEST_REDIS_URL: redis://localhost:6379/1
+      # Fail, rather than skip, any suite whose service is missing (src/test/services.ts).
+      REQUIRE_TEST_SERVICES: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: extractions/setup-just@v2

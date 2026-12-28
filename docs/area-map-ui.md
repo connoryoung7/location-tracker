@@ -482,8 +482,9 @@ discard locations. A failed restoration retains its recovery record for retry.
 Postgres lock acquisition times out after 250ms to bound connection pool pressure.
 The geofence state transition remains under the database lock for consistency.
 
-To run the Postgres recovery tests, point `TEST_POSTGRES_URL` at a **throwaway**
-database and `REDIS_URL` at a test Redis instance, then run `bun test`. The Postgres
+To run the Postgres recovery tests, run `just test-integration`, which starts a
+throwaway Postgres and Redis. To use your own, point `TEST_POSTGRES_URL` at a
+**throwaway** database and `TEST_REDIS_URL` at a test Redis, then run `bun test`. The Postgres
 suite clears its location, event, and replay-state tables. It kills a separate
 worker process to verify rollback and automatic lock release, and verifies retry
 after a failed Redis restoration.

@@ -311,9 +311,13 @@ path/jitter scenarios.
 - `config.test.ts`: `REDIS_URL` / `GEOFENCE_EXIT_THRESHOLD_SECONDS` defaults +
   overrides.
 
-**Integration tests** (real Redis, guarded by `describe.skipIf(!REDIS_URL)` so CI
-without Redis still passes — mirrors the real-infra style of `server.test.ts` which
-boots a real SQLite DB): `redis.geofence.test.ts` exercises `RedisAreaRepository` +
+**Integration tests** (real Redis, guarded by `describe.skipIf(!redisTestUrl)` from
+`@/test/services.ts`, so `bun test` without Redis skips them with a notice, while CI
+and `just test-integration` set `REQUIRE_TEST_SERVICES=1` and fail instead of
+skipping — mirrors the real-infra style of `server.test.ts` which boots a real
+SQLite DB). The suites connect to `TEST_REDIS_URL`, or `redis://localhost:6379/1`
+when something listens there, never `REDIS_URL`, since Bun loads `.env` into tests
+and they flush the database they use: `redis.geofence.test.ts` exercises `RedisAreaRepository` +
 `RedisGeofenceEvaluator` against a live Redis, covering use cases 1–14 by adding
 areas and feeding coordinate sequences with controlled `tst` values to drive the
 cushion timing. `beforeEach` flushes the test keyspace.
@@ -324,7 +328,8 @@ cushion timing. `beforeEach` flushes the test keyspace.
 
 1. `docker compose -f compose.dev.yaml up -d redis` (or run `redis-server
    --appendonly yes` locally).
-2. `bun test` — all unit + (Redis-guarded) integration tests green. Per project
+2. `just test-integration` — all unit and integration tests green against
+   throwaway Redis and Postgres containers. Per project
    memory, review any `oxfmt` diffs for corrupted numeric literals in the
    coordinate/area fixtures.
 3. Start the server: `bun run <http entrypoint>` with `REDIS_URL` set.

@@ -10,6 +10,7 @@ import { buildArea } from '@/test/factories.ts';
 import { mockLogger } from '@/test/mocks.ts';
 import type { AreaProjection } from '@/domain/ports.ts';
 import type { Area } from '@/domain/types.ts';
+import { redisTestUrl } from '@/test/services.ts';
 
 /**
  * A Redis projection whose next write waits until released, to hold a write
@@ -48,11 +49,7 @@ class HeldProjection extends RedisAreaProjection {
 /** Lets pending promise callbacks and timers run, so a started write reaches its next await. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
 
-// Defaults to db index 1 so the FLUSHDB below cannot wipe the dev Redis (db 0),
-// which persists real area data via --appendonly.
-const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6379/1';
-
-describe('SyncingAreaRepository', () => {
+describe.skipIf(!redisTestUrl)('SyncingAreaRepository', () => {
   let redis: RedisClient;
   let db: Database;
   let source: SqliteAreaRepository;
@@ -60,7 +57,7 @@ describe('SyncingAreaRepository', () => {
   let repo: SyncingAreaRepository;
 
   beforeAll(async () => {
-    redis = new RedisClient(REDIS_URL);
+    redis = new RedisClient(redisTestUrl!);
     await redis.connect();
   });
 
