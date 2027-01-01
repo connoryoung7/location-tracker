@@ -170,14 +170,24 @@ export class SqliteLocationRepository
     userId: string,
     range: { from?: number; to?: number } = {},
   ): AsyncIterable<LocationPayload> {
-    const rows = this.db.query(
+    // Prepared for this read alone and finalized after it: a cached statement
+    // left part-way through, by a reader that stops early, breaks the next read.
+    const statement = this.db.prepare(
       `SELECT lat, lon, tst, tid, acc FROM locations WHERE tid = ? AND tst >= ? AND tst <= ? ORDER BY tst, id`,
     );
-    for (const row of rows.iterate(userId, range.from ?? 0, range.to ?? Number.MAX_SAFE_INTEGER)) {
-      const { acc, ...location } = row as Omit<LocationPayload, '_type' | 'acc'> & {
-        acc: number | null;
-      };
-      yield { _type: 'location', ...location, ...(acc === null ? {} : { acc }) };
+    try {
+      for (const row of statement.iterate(
+        userId,
+        range.from ?? 0,
+        range.to ?? Number.MAX_SAFE_INTEGER,
+      )) {
+        const { acc, ...location } = row as Omit<LocationPayload, '_type' | 'acc'> & {
+          acc: number | null;
+        };
+        yield { _type: 'location', ...location, ...(acc === null ? {} : { acc }) };
+      }
+    } finally {
+      statement.finalize();
     }
   }
 

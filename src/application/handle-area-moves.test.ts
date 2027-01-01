@@ -266,6 +266,28 @@ test('loops use reliable distance or strictly over five minutes and never trigge
   expect(deps.notificationSender.sendNotification).not.toHaveBeenCalled();
 });
 
+test('confirming a round trip by distance leaves the next one able to read its fixes', async () => {
+  deps.locations = locations;
+  const home = AREAS[0]!;
+  const saveFarFix = (tst: number) =>
+    locations.saveLocation({
+      _type: 'location',
+      tid: 'AB',
+      tst,
+      lat: home.lat + 0.01,
+      lon: home.lon,
+      acc: 10,
+    });
+  await ingest(fix(1, ['entered', 'home']));
+  for (const leftAt of [100, 1_000]) {
+    await ingest(fix(leftAt, ['exited', 'home']));
+    // Two far fixes: the check stops reading at the first, part-way through.
+    saveFarFix(leftAt + 20);
+    saveFarFix(leftAt + 40);
+    expect(await ingest(fix(leftAt + 60, ['entered', 'home']))).toHaveLength(1);
+  }
+});
+
 test('a same-place return adds no stop to a route in progress', async () => {
   await routeRules.addRule(buildRouteRule({ steps: ['home', 'gym', 'work'], maxStops: 0 }));
   await ingest(fix(1, ['entered', 'home']));

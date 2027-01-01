@@ -131,6 +131,24 @@ export function describeLocationRepositoryContract(
         expect(await collect(backend.locations.listLocations('nobody'))).toEqual([]);
       });
 
+      test('a read stopped part-way leaves the next one whole', async () => {
+        for (const tst of [1, 2, 3]) {
+          await backend.locations.saveLocation({
+            _type: 'location',
+            tid: 'u',
+            tst,
+            lat: 0,
+            lon: 0,
+          });
+        }
+        // As a reader does when the first fix already answers its question.
+        for await (const _ of backend.locations.listLocations('u')) break;
+
+        expect((await collect(backend.locations.listLocations('u'))).map(({ tst }) => tst)).toEqual(
+          [1, 2, 3],
+        );
+      });
+
       test("replacing events swaps one user's events, reports how many it removed, and is atomic", async () => {
         await backend.locations.saveAreaEvent({ ...event, userId: 'v' });
 
