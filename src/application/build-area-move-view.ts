@@ -155,7 +155,8 @@ export function buildAreaMoveView(
     rows.push(row);
     edgeIds.set(edgeKey(edge.fromAreaId, edge.toAreaId), row.edgeId);
 
-    const curve = curveBetween([from.lon, from.lat], [to.lon, to.lat]);
+    const curve =
+      from.id === to.id ? loopAt(from) : curveBetween([from.lon, from.lat], [to.lon, to.lat]);
     if (!curve) return;
     const weight = edge.count / busiest;
     features.push(
@@ -270,6 +271,19 @@ function toMercator([lon, lat]: Point): Point {
 function fromMercator([x, y]: Point): Point {
   const deg = 180 / Math.PI;
   return [x * deg, (2 * Math.atan(Math.exp(y)) - Math.PI / 2) * deg];
+}
+
+function loopAt(area: Area) {
+  const line: Point[] = [];
+  const radius = Math.max(50, area.radius) / 111320;
+  for (let i = 0; i <= CURVE_SEGMENTS; i++) {
+    const angle = (i * 2 * Math.PI) / CURVE_SEGMENTS;
+    line.push([
+      area.lon + (radius * Math.sin(angle)) / Math.max(0.01, Math.cos((area.lat * Math.PI) / 180)),
+      area.lat + radius * (1 - Math.cos(angle)),
+    ]);
+  }
+  return { line, midpoint: line[Math.floor(CURVE_SEGMENTS / 2)]!, bearing: 270 };
 }
 
 /**

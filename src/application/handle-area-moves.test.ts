@@ -236,3 +236,45 @@ describe('handleAreaMoves', () => {
     ]);
   });
 });
+
+test('loops use reliable distance or strictly over five minutes and never trigger route rules', async () => {
+  deps.locations = locations;
+  const home = AREAS[0]!;
+  await ingest(fix(1, ['entered', 'home']));
+  await ingest(fix(10, ['exited', 'home']));
+  locations.saveLocation({
+    _type: 'location',
+    tid: 'AB',
+    tst: 20,
+    lat: home.lat + 0.01,
+    lon: home.lon,
+    acc: 500,
+  });
+  expect(await ingest(fix(310, ['entered', 'home']))).toEqual([]);
+  await ingest(fix(400, ['exited', 'home']));
+  locations.saveLocation({
+    _type: 'location',
+    tid: 'AB',
+    tst: 420,
+    lat: home.lat + 0.01,
+    lon: home.lon,
+    acc: 10,
+  });
+  expect(await ingest(fix(430, ['entered', 'home']))).toHaveLength(1);
+  await ingest(fix(500, ['exited', 'home']));
+  expect(await ingest(fix(801, ['entered', 'home']))).toHaveLength(1);
+  expect(deps.notificationSender.sendNotification).not.toHaveBeenCalled();
+});
+
+test('a same-place return adds no stop to a route in progress', async () => {
+  await routeRules.addRule(buildRouteRule({ steps: ['home', 'gym', 'work'], maxStops: 0 }));
+  await ingest(fix(1, ['entered', 'home']));
+  await ingest(fix(2, ['exited', 'home']));
+  await ingest(fix(3, ['entered', 'gym']));
+  await ingest(fix(4, ['exited', 'gym']));
+  await ingest(fix(305, ['entered', 'gym']));
+  expect(deps.notificationSender.sendNotification).not.toHaveBeenCalled();
+  await ingest(fix(306, ['exited', 'gym']));
+  await ingest(fix(307, ['entered', 'work']));
+  expect(deps.notificationSender.sendNotification).toHaveBeenCalledTimes(1);
+});

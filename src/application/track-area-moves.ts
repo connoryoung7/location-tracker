@@ -1,3 +1,7 @@
+import { distanceMeters } from '@/application/replay-geofence.ts';
+import { DEFAULT_VISIT_DETECTION_OPTIONS } from '@/application/detect-visits.ts';
+import type { LocationHistoryRepository } from '@/domain/ports.ts';
+import type { Area } from '@/domain/types.ts';
 import type { GeofenceEvent } from '@/domain/events.ts';
 import type { AreaMove, AreaPosition } from '@/domain/types.ts';
 
@@ -12,7 +16,7 @@ import type { AreaMove, AreaPosition } from '@/domain/types.ts';
  * A move from A to B is recorded in one of two ways:
  *
  * - **Via the outside.** The user exits A, leaving them in no area at all, and
- *   the next area they enter is B. Coming straight back into A is not a move.
+ *   the next area they enter is B. Returning to A requires elapsed time or distance evidence.
  * - **Handed over.** The user exits A while still inside B, and they entered B
  *   after A. Exits wait out the geofence cushion, so walking between two areas
  *   close together usually enters B before A's exit is confirmed. When B was
@@ -33,30 +37,49 @@ export class AreaMoveTracker {
    * area first, so leaving nested areas at once is never read as a move
    * between them.
    */
-  applyFix(events: GeofenceEvent[]): AreaMove[] {
-    const exits = events
-      .filter((event) => event._type === 'area.exited')
-      .sort((a, b) => this.enteredAt(b.areaId) - this.enteredAt(a.areaId));
-    const enters = events.filter((event) => event._type === 'area.entered');
-
+  applyFix(events: GeofenceEvent[], includeShortReturns = false): AreaMove[] {
+    const exits = events.filter((e) => e._type === 'area.exited').map((e) => e.areaId);
+    const origin = this.preferred(exits);
+    const originTime = origin === undefined ? -Infinity : this.enteredAt(origin);
+    for (const id of exits) this.inside.delete(id);
+    const remaining = this.preferred([...this.inside.keys()]);
     const moves: AreaMove[] = [];
-    for (const exit of exits) {
-      const move = this.exit(exit.areaId, exit.tst);
-      if (move) moves.push(move);
+    const tst = events[0]?.tst;
+    if (tst === undefined) return moves;
+    if (origin !== undefined) {
+      if (remaining === undefined) this.departure = { areaId: origin, tst };
+      else if (this.enteredAt(remaining) > originTime) {
+        const arrival = this.enteredAt(remaining);
+        moves.push({
+          fromAreaId: origin,
+          toAreaId: remaining,
+          leftAt: arrival,
+          arrivedAt: arrival,
+        });
+      }
     }
-    for (const enter of enters) {
-      const move = this.enter(enter.areaId, enter.tst);
-      if (move) moves.push(move);
+    for (const event of events)
+      if (event._type === 'area.entered' && !this.inside.has(event.areaId))
+        this.inside.set(event.areaId, event.tst);
+    const destination = this.preferred([...this.inside.keys()]);
+    if (this.departure && destination !== undefined) {
+      const { areaId, tst: leftAt } = this.departure;
+      this.departure = undefined;
+      if (areaId !== destination || tst - leftAt > 300 || includeShortReturns)
+        moves.push({ fromAreaId: areaId, toAreaId: destination, leftAt, arrivedAt: tst });
     }
     return moves;
   }
 
+  // Most recently entered; simultaneous memberships use the lowest stable ID.
+  private preferred(ids: string[]) {
+    return ids.sort(
+      (a, b) => this.enteredAt(b) - this.enteredAt(a) || (a < b ? -1 : a > b ? 1 : 0),
+    )[0];
+  }
   get position(): AreaPosition {
-    const latest = [...this.inside].at(-1);
-    if (latest) {
-      const [areaId, since] = latest;
-      return { kind: 'at', areaId, since };
-    }
+    const areaId = this.preferred([...this.inside.keys()]);
+    if (areaId !== undefined) return { kind: 'at', areaId, since: this.enteredAt(areaId) };
     if (this.departure) {
       return { kind: 'travelling', fromAreaId: this.departure.areaId, since: this.departure.tst };
     }
@@ -70,40 +93,36 @@ export class AreaMoveTracker {
   private enteredAt(areaId: string): number {
     return this.inside.get(areaId) ?? Number.NEGATIVE_INFINITY;
   }
+}
 
-  private exit(areaId: string, tst: number): AreaMove | undefined {
-    const enteredAt = this.enteredAt(areaId);
-    this.inside.delete(areaId);
-
-    const latest = [...this.inside].at(-1);
-    if (!latest) {
-      this.departure = { areaId, tst };
-      return undefined;
+export async function confirmedMoves(
+  candidates: AreaMove[],
+  userId: string,
+  areas: Area[],
+  history?: Pick<LocationHistoryRepository, 'listLocations'>,
+) {
+  const confirmed: AreaMove[] = [];
+  for (const move of candidates) {
+    if (move.fromAreaId !== move.toAreaId || move.arrivedAt - move.leftAt > 300) {
+      confirmed.push(move);
+      continue;
     }
-
-    const [toAreaId, arrivedAt] = latest;
-    if (arrivedAt <= enteredAt) {
-      // Back in an area that surrounds the one just left.
-      return undefined;
+    const area = areas.find((a) => a.id === move.fromAreaId);
+    if (!history || !area) continue;
+    for await (const fix of history.listLocations(userId, {
+      from: move.leftAt,
+      to: move.arrivedAt,
+    })) {
+      if (
+        (fix.acc ?? 0) <= DEFAULT_VISIT_DETECTION_OPTIONS.maxAccuracyMeters &&
+        distanceMeters(area, fix.lat, fix.lon) > area.radius + 100
+      ) {
+        confirmed.push(move);
+        break;
+      }
     }
-    return { fromAreaId: areaId, toAreaId, leftAt: Math.min(tst, arrivedAt), arrivedAt };
   }
-
-  private enter(areaId: string, tst: number): AreaMove | undefined {
-    // A repeated enter keeps the original arrival time.
-    if (this.inside.has(areaId)) return undefined;
-    this.inside.set(areaId, tst);
-
-    const { departure } = this;
-    this.departure = undefined;
-    if (!departure || departure.areaId === areaId) return undefined;
-    return {
-      fromAreaId: departure.areaId,
-      toAreaId: areaId,
-      leftAt: departure.tst,
-      arrivedAt: tst,
-    };
-  }
+  return confirmed;
 }
 
 /**

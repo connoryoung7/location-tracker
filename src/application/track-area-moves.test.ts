@@ -78,14 +78,14 @@ describe('AreaMoveTracker', () => {
     expect(tracker.position).toEqual({ kind: 'at', areaId: 'neighbourhood', since: 100 });
   });
 
-  test('leaving nested areas in one fix is a single departure from the outer one', () => {
+  test('leaving nested areas in one fix is a single departure from the most recently entered one', () => {
     const tracker = new AreaMoveTracker();
     tracker.applyFix([entered('neighbourhood', 100)]);
     tracker.applyFix([entered('home', 200)]);
     // Stored newest first, outer before inner: the order must not matter.
     expect(tracker.applyFix([exited('neighbourhood', 400), exited('home', 400)])).toEqual([]);
     expect(tracker.applyFix([entered('work', 900)])).toEqual([
-      { fromAreaId: 'neighbourhood', toAreaId: 'work', leftAt: 400, arrivedAt: 900 },
+      { fromAreaId: 'home', toAreaId: 'work', leftAt: 400, arrivedAt: 900 },
     ]);
   });
 
@@ -142,4 +142,18 @@ describe('AreaMoveTracker', () => {
       expect(tracker.position).toEqual({ kind: 'travelling', fromAreaId: 'home', since: 200 });
     });
   });
+});
+
+test('simultaneous endpoint ties use stable IDs in either storage order', () => {
+  for (const order of [
+    ['b', 'a'],
+    ['a', 'b'],
+  ]) {
+    const tracker = new AreaMoveTracker();
+    tracker.applyFix(order.map((id) => entered(id, 1)));
+    tracker.applyFix(order.map((id) => exited(id, 2)));
+    expect(tracker.applyFix([entered('z', 3), entered('y', 3)])).toEqual([
+      { fromAreaId: 'a', toAreaId: 'y', leftAt: 2, arrivedAt: 3 },
+    ]);
+  }
 });

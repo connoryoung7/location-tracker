@@ -158,6 +158,7 @@ export class ScenarioRunner {
       areaMoves: (userId, events) =>
         handleAreaMoves(userId, events, {
           areaEvents: locations,
+          locations,
           areaRepo,
           routeRules,
           eventPublisher,
