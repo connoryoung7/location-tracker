@@ -46,6 +46,7 @@ export const referenceDay: Scenario = {
       'R1 entered Home 10:45',
     ],
     moves: ['R1 Home → Courts 08:00–08:20', 'R1 Courts → Home 10:20–10:45'],
+    trips: ['R1 Home → Courts 08:00–08:20', 'R1 Courts → Home 10:20–10:45'],
     // The repeated 08:20 fix and the 09:00 outlier leave one Courts visit.
     visits: ['R1 Home 07:00–08:00', 'R1 Courts 08:20–10:20', 'R1 Home 10:45– open'],
     // The plan's window: the 10:45 arrival is at its excluded end, so adds nothing.

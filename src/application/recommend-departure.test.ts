@@ -83,9 +83,41 @@ test('the history reader excludes sparse GPS coverage, event-only moves and reve
     'u',
     { fromAreaId: 'home', toAreaId: 'work' },
   );
-  expect(trips).toEqual([{ fromAreaId: 'home', toAreaId: 'work', leftAt: 110, arrivedAt: 710 }]);
+  expect(trips).toMatchObject([
+    { fromAreaId: 'home', toAreaId: 'work', leftAt: 110, arrivedAt: 710 },
+  ]);
 });
 
+test('the history reader finds a route from an area around the one the trip is named after', async () => {
+  // Home inside the Neighbourhood: the trip leaves both, so either can start a route.
+  const events: GeofenceEvent[] = (
+    [
+      ['neighbourhood', 'area.entered', 0],
+      ['home', 'area.entered', 50],
+      ['home', 'area.exited', 100],
+      ['neighbourhood', 'area.exited', 110],
+      ['work', 'area.entered', 710],
+    ] as const
+  ).map(([areaId, _type, tst]) => ({ userId: 'u', lat: 0, lon: 0, tst, _type, areaId }));
+  const history = {
+    async *streamAreaEvents() {
+      for (const [id, event] of events.entries()) yield { ...event, id };
+    },
+    async *listLocations(tid: string, range?: { from?: number; to?: number }) {
+      for (const tst of [110, 410, 710])
+        if (tst >= range!.from! && tst <= range!.to!)
+          yield { _type: 'location' as const, tid, tst, lat: 0, lon: 0 };
+    },
+  };
+
+  expect(
+    await observedRouteTrips(history, 'u', { fromAreaId: 'neighbourhood', toAreaId: 'work' }),
+  ).toMatchObject([{ fromAreaId: 'home', toAreaId: 'work', leftAt: 110, arrivedAt: 710 }]);
+  // Home itself was left at 100, not when the trip set off.
+  expect(await observedRouteTrips(history, 'u', { fromAreaId: 'home', toAreaId: 'work' })).toEqual(
+    [],
+  );
+});
 test('an overnight window on the previous weekday can meet an early target', () => {
   const history = Array.from({ length: 5 }, (_, week) => trip(week, 23 * 60 + 48, 20));
   expect(recommendDeparture(history, zone, 'Tue', 10).recommendation).toMatchObject({

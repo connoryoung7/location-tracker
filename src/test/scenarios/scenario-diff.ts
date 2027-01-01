@@ -19,6 +19,7 @@ export function diffOutcome(expected: ScenarioExpectation, actual: ScenarioOutco
       expected.storedFixes && renderCounts(expected.storedFixes),
       renderCounts(actual.storedFixes),
     ],
+    ['trips', expected.trips, actual.trips],
     ['visits', expected.visits, actual.visits],
     ['totals', expected.totals?.lines, actual.totals],
   ];

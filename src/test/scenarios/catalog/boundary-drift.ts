@@ -24,6 +24,13 @@ export const boundaryDrift: Scenario = {
       ],
     },
   ],
-  expected: { areaEvents: ['B1 entered Home 20:00'], moves: [], visits: ['B1 Home 20:00– open'] },
+  // The exits the drift causes come back within 2 minutes and a few metres of the
+  // edge, so they are no round trips even now.
+  expected: {
+    areaEvents: ['B1 entered Home 20:00'],
+    moves: [],
+    trips: [],
+    visits: ['B1 Home 20:00– open'],
+  },
   knownIssue: { issue: 79, summary: 'no boundary margin, so drift across the edge is an exit' },
 };

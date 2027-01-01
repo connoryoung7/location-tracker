@@ -4,9 +4,11 @@ import {
   buildAreaMoveView,
   curveBetween,
   formatTravelTime,
+  loopAround,
   type AreaMoveArrowFeature,
   type AreaMoveLineFeature,
 } from '@/application/build-area-move-view.ts';
+import { distanceMeters } from '@/application/replay-geofence.ts';
 import { buildArea } from '@/test/factories.ts';
 
 const HOME = buildArea({ id: 'home', name: 'Home', lat: 42.36, lon: -71.06 });
@@ -185,6 +187,56 @@ describe('buildAreaMoveView', () => {
 
     expect(view.rows).toHaveLength(1);
     expect(view.featureCollection.features).toEqual([]);
+  });
+
+  test('draws round trips as a loop out of the area and back, framed around it', () => {
+    const view = buildAreaMoveView('AB', {
+      ...GRAPH,
+      nodes: [HOME],
+      edges: [
+        {
+          fromAreaId: 'home',
+          toAreaId: 'home',
+          count: 2,
+          lastArrivedAt: TST,
+          medianTravelSeconds: 1_200,
+        },
+      ],
+      moves: [{ fromAreaId: 'home', toAreaId: 'home', leftAt: TST - 1_200, arrivedAt: TST }],
+    });
+
+    const [line, arrow] = view.featureCollection.features as [
+      AreaMoveLineFeature,
+      AreaMoveArrowFeature,
+    ];
+    expect(view.rows[0]).toMatchObject({ fromLabel: 'Home', toLabel: 'Home', count: 2 });
+    expect(view.trips).toMatchObject([{ fromLabel: 'Home', toLabel: 'Home', edgeId: 'move-0' }]);
+    expect(line.geometry.coordinates.at(0)).toEqual([HOME.lon, HOME.lat]);
+    expect(line.geometry.coordinates.at(-1)).toEqual([HOME.lon, HOME.lat]);
+    const [west, south, east, north] = view.rows[0]!.bounds;
+    for (const [lon, lat] of line.geometry.coordinates) {
+      expect(lon).toBeWithin(west, east + 1e-12);
+      expect(lat).toBeWithin(south, north + 1e-12);
+    }
+    expect(arrow.geometry.coordinates).toEqual(
+      loopAround([HOME.lon, HOME.lat], HOME.radius).midpoint,
+    );
+  });
+});
+
+describe('loopAround', () => {
+  test('reaches three radii out to the north-east and turns right, like every edge', () => {
+    const centre: [number, number] = [-71.06, 42.36];
+    const loop = loopAround(centre, 100);
+    const [lon, lat] = loop.midpoint;
+
+    expect(distanceMeters({ lat: centre[1], lon: centre[0] }, lat, lon)).toBeCloseTo(300, -1);
+    expect(lon).toBeGreaterThan(centre[0]);
+    expect(lat).toBeGreaterThan(centre[1]);
+    // Going clockwise, it crosses its far end heading south-east.
+    expect(loop.bearing).toBeCloseTo(135, 5);
+    // Out on the northern side: a quarter of the way round is north of the way back.
+    expect(loop.line[8]![1]).toBeGreaterThan(loop.line[24]![1]);
   });
 });
 

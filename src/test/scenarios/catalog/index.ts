@@ -4,6 +4,7 @@ import { nestedAreas } from '@/test/scenarios/catalog/nested-areas.ts';
 import { offlineSync } from '@/test/scenarios/catalog/offline-sync.ts';
 import { referenceDay, referenceDayDelayed } from '@/test/scenarios/catalog/reference-day.ts';
 import { retries } from '@/test/scenarios/catalog/retries.ts';
+import { roundTrips } from '@/test/scenarios/catalog/round-trips.ts';
 import { twoDevices } from '@/test/scenarios/catalog/two-devices.ts';
 import type { Scenario } from '@/test/scenarios/scenario.ts';
 
@@ -17,6 +18,7 @@ export const SCENARIOS: Scenario[] = [
   boundaryDrift,
   nestedAreas,
   twoDevices,
+  roundTrips,
 ];
 
 export function findScenario(name: string): Scenario | undefined {

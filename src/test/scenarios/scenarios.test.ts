@@ -242,6 +242,7 @@ describe('diffing outcomes', () => {
     const actual = {
       areaEvents: ['e'],
       moves: ['m'],
+      trips: [],
       storedFixes: { R1: 3 },
       visits: [],
       totals: [],

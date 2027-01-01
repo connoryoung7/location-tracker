@@ -4,6 +4,7 @@ import { handleAreaMoves } from '@/application/handle-area-moves.ts';
 import { handlePayload, type Deps } from '@/application/handle-payload.ts';
 import { replayAreaHistory } from '@/application/recompute-area-events.ts';
 import { summarizeTimeAtPlaces } from '@/application/summarize-time-at-places.ts';
+import { buildAreaMoveGraph } from '@/application/build-area-move-graph.ts';
 import { zonedDayRange } from '@/application/zoned-day.ts';
 import type { AreaMovedEvent, DomainEvent } from '@/domain/events.ts';
 import type {
@@ -246,12 +247,27 @@ export class ScenarioRunner {
         placeName(a.event.areaId).localeCompare(placeName(b.event.areaId)),
     );
     const verb = { 'area.entered': 'entered', 'area.exited': 'exited' } as const;
+    const trips: string[] = [];
     const visits: string[] = [];
     const totals: string[] = [];
     const expectedTotals = scenario.expected.totals;
     for (const tid of deviceOrder) {
       const userId = `${this.tidPrefix}${tid}`;
       const day = { ...zonedDayRange(date, timeZone), timeZone };
+      const graph = await buildAreaMoveGraph(
+        await this.locations.listAreaEvents(userId, { limit: Number.MAX_SAFE_INTEGER }),
+        await this.areaRepo.listAreas(userId),
+        {
+          since: day.from,
+          until: day.to,
+          fixes: (range) => this.locations.listLocations(userId, range),
+        },
+      );
+      for (const move of graph.moves) {
+        trips.push(
+          `${tid} ${placeName(move.fromAreaId)} → ${placeName(move.toAreaId)} ${at(move.leftAt)}–${at(move.arrivedAt)}`,
+        );
+      }
       for (const visit of (await summarizeTimeAtPlaces(userId, day, this.locations)).visits) {
         const name = placeName(visit.areaId);
         if (visit.status === 'open') visits.push(`${tid} ${name} ${at(visit.enteredAt!)}– open`);
@@ -284,6 +300,7 @@ export class ScenarioRunner {
         (move) =>
           `${move.userId.slice(this.tidPrefix.length)} ${placeName(move.fromAreaId)} → ${placeName(move.toAreaId)} ${at(move.leftAt)}–${at(move.arrivedAt)}`,
       ),
+      trips,
       storedFixes,
       visits,
       totals,
