@@ -92,3 +92,30 @@ inspecting application tables.
 Studio uses the development-only `@libsql/client` driver; the application continues
 to use `bun:sqlite`. This command inspects SQLite even when the application is
 configured to use Postgres.
+
+## Predict a departure time
+
+Use a tracker's saved origin and destination **area IDs**, an arrival weekday (`Mon` through `Sun`),
+a local arrival time and an IANA time zone. The command reads SQLite or PostgreSQL and prints JSON.
+
+```sh
+bun scripts/departure.ts recommend --db tracker.db --user AB --from home --to work \
+  --tz America/New_York --weekday Mon --arrive 09:00
+bun scripts/departure.ts evaluate --db tracker.db --user AB --from home --to work \
+  --tz America/New_York --holdout 2026-10-01
+```
+
+Supply `--postgres-url` in place of `--db` for PostgreSQL. Each local half-hour departure window needs five
+observed trips on the same weekday and in the same direction. The recommended time is the latest whole minute
+that meets the target using the median duration, or the 90th percentile with at least 20 trips. A previous-day
+window qualifies when its predicted arrival falls on the requested weekday. Times are typical weekly wall-clock
+times. A specific clock-change date may have a missing or repeated hour.
+
+The current store has area events and GPS fixes. The command pairs confirmed area departures and arrivals and
+requires reliable fixes at both endpoints and at least one intervening timestamp. It uses the visit detector's
+200 m accuracy cutoff and excludes gaps over five minutes and jumps faster than 100 m/s. Travel modes are pooled
+until mode-labelled trips are available. Sparse history produces a reason and a null recommendation.
+
+Evaluation freezes the same duration predictions at local midnight on the holdout date. Training trips must
+have arrived before the cutoff. Later departures are scored against their actual elapsed time. The report gives
+the training, held-out and scored counts and the median absolute error in seconds (null when no trip was scored).

@@ -61,12 +61,13 @@ export class SqliteLocationRepository
     }
   }
 
-  constructor(db: Database) {
+  constructor(db: Database, { readOnly = false } = {}) {
     this.db = db;
     db.run('PRAGMA busy_timeout = 1000');
-    db.run(
-      'CREATE TABLE IF NOT EXISTS geofence_replay_state (user_id TEXT PRIMARY KEY, state TEXT NOT NULL)',
-    );
+    if (!readOnly)
+      db.run(
+        'CREATE TABLE IF NOT EXISTS geofence_replay_state (user_id TEXT PRIMARY KEY, state TEXT NOT NULL)',
+      );
   }
 
   saveLocation(payload: LocationPayload): boolean | Promise<boolean> {
