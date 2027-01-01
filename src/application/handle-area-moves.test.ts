@@ -21,7 +21,25 @@ const AREAS = [
   buildArea({ id: 'gym', name: 'Gym' }),
   buildArea({ id: 'work', name: 'Work' }),
   buildArea({ id: 'cafe', name: 'Cafe' }),
+  // Around Home, sharing its centre.
+  buildArea({ id: 'neighbourhood', name: 'Neighbourhood', radius: 1_000 }),
 ];
+
+/** Meters per degree of latitude, on the sphere the geofence measures on. */
+const METERS_PER_DEGREE = (6372797.560856 * Math.PI) / 180;
+
+/** Stores one of the user's fixes, `meters` due north of Home's centre. */
+function saveFixNorthOfHome(meters: number, tst: number) {
+  const home = AREAS[0]!;
+  locations.saveLocation({
+    _type: 'location',
+    tid: 'AB',
+    lat: home.lat + meters / METERS_PER_DEGREE,
+    lon: home.lon,
+    tst,
+    acc: 10,
+  });
+}
 
 function fix(tst: number, ...changes: [type: 'entered' | 'exited', areaId: string][]) {
   return changes.map(
@@ -53,6 +71,7 @@ beforeEach(() => {
   areaRepo.listAreas.mockImplementation(() => Promise.resolve(AREAS));
   deps = {
     areaEvents: locations,
+    locations,
     areaRepo,
     routeRules,
     eventPublisher: mockEventPublisher(),
@@ -78,8 +97,18 @@ describe('handleAreaMoves', () => {
     await ingest(fix(200, ['exited', 'home']));
     const moves = await ingest(fix(300, ['entered', 'work']));
 
-    expect(moves).toEqual([{ fromAreaId: 'home', toAreaId: 'work', leftAt: 200, arrivedAt: 300 }]);
+    expect(moves).toEqual([
+      {
+        fromAreaId: 'home',
+        toAreaId: 'work',
+        fromAreaIds: ['home'],
+        toAreaIds: ['work'],
+        leftAt: 200,
+        arrivedAt: 300,
+      },
+    ]);
     expect(deps.eventPublisher.publish).toHaveBeenCalledTimes(1);
+    // The event names the places, not every area of their stays.
     expect(deps.eventPublisher.publish).toHaveBeenCalledWith({
       _type: 'area.moved',
       userId: 'AB',
@@ -112,6 +141,80 @@ describe('handleAreaMoves', () => {
     expect(await routeRules.listLatestFirings('AB')).toEqual([
       { ruleId: 'rule-1', userId: 'AB', arrivedAt: 600, firedAt: 1_000_000 },
     ]);
+  });
+
+  test('publishes a round trip once it lasted over five minutes or went far', async () => {
+    await ingest(fix(100, ['entered', 'home']));
+
+    // Out for four minutes, never more than 60 m past the edge: drift, or a step outside.
+    await ingest(fix(200, ['exited', 'home']));
+    saveFixNorthOfHome(160, 300);
+    expect(await ingest(fix(440, ['entered', 'home']))).toEqual([]);
+
+    // Out for four minutes again, but 400 m past the edge on the way.
+    await ingest(fix(1_000, ['exited', 'home']));
+    saveFixNorthOfHome(500, 1_120);
+    const drive = await ingest(fix(1_240, ['entered', 'home']));
+
+    // Out for six minutes, with no fixes on the way at all.
+    await ingest(fix(2_000, ['exited', 'home']));
+    const walk = await ingest(fix(2_360, ['entered', 'home']));
+
+    expect([...drive, ...walk].map(({ leftAt, arrivedAt }) => [leftAt, arrivedAt])).toEqual([
+      [1_000, 1_240],
+      [2_000, 2_360],
+    ]);
+    expect(deps.eventPublisher.publish).toHaveBeenCalledTimes(2);
+    expect(deps.eventPublisher.publish).toHaveBeenCalledWith({
+      _type: 'area.moved',
+      userId: 'AB',
+      fromAreaId: 'home',
+      toAreaId: 'home',
+      leftAt: 2_000,
+      arrivedAt: 2_360,
+    });
+  });
+
+  test('a round trip completes no rule and adds no stop to one', async () => {
+    await routeRules.addRule(buildRouteRule({ id: 'rule-1', steps: ['work', 'home'] }));
+    await routeRules.addRule(
+      buildRouteRule({ id: 'rule-2', name: 'Gym', steps: ['work', 'gym'], maxStops: 1 }),
+    );
+    await ingest(fix(100, ['entered', 'work']));
+    await ingest(fix(200, ['exited', 'work']));
+    await ingest(fix(300, ['entered', 'home']));
+    expect(deps.notificationSender.sendNotification).toHaveBeenCalledTimes(1);
+
+    // A walk around the block: back at Home, but not arriving there from Work again.
+    await ingest(fix(400, ['exited', 'home']));
+    expect(await ingest(fix(1_400, ['entered', 'home']))).toHaveLength(1);
+    expect(deps.notificationSender.sendNotification).toHaveBeenCalledTimes(1);
+
+    // Work → Gym with one stop allowed: Home was one stop, however often the user left it.
+    await ingest(fix(2_000, ['exited', 'home']));
+    await ingest(fix(2_600, ['entered', 'gym']));
+    expect(deps.notificationSender.sendNotification).toHaveBeenCalledTimes(2);
+    expect(deps.notificationSender.sendNotification).toHaveBeenLastCalledWith(
+      'AB went Work → Gym',
+      'Route rule "Gym": AB went Work → Gym with 1 stop on the way, arriving at 1970-01-01T00:43:20.000Z.',
+    );
+  });
+
+  test('names a move after the smallest area left, and a rule from the area around it still fires', async () => {
+    await routeRules.addRule(
+      buildRouteRule({ id: 'rule-1', name: 'Out', steps: ['neighbourhood', 'work'] }),
+    );
+    await ingest(fix(100, ['entered', 'neighbourhood']));
+    await ingest(fix(150, ['entered', 'home']));
+    await ingest(fix(200, ['exited', 'home']));
+    await ingest(fix(250, ['exited', 'neighbourhood']));
+    const moves = await ingest(fix(900, ['entered', 'work']));
+
+    expect(moves.map((move) => `${move.fromAreaId}→${move.toAreaId}`)).toEqual(['home→work']);
+    expect(deps.notificationSender.sendNotification).toHaveBeenCalledWith(
+      'AB went Neighbourhood → Work',
+      'Route rule "Out": AB went Neighbourhood → Work with no stops, arriving at 1970-01-01T00:15:00.000Z.',
+    );
   });
 
   test('the same fix handled twice notifies once', async () => {
@@ -224,7 +327,7 @@ describe('handleAreaMoves', () => {
     const live: AreaMove[] = [];
     for (const events of fixes) live.push(...(await ingest(events)));
 
-    const graph = buildAreaMoveGraph(await locations.listAreaEvents('AB'), AREAS, {
+    const graph = await buildAreaMoveGraph(await locations.listAreaEvents('AB'), AREAS, {
       recentMoveLimit: 100,
     });
     expect(live).toEqual(graph.recentMoves);

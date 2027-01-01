@@ -1,3 +1,4 @@
+import { isRoundTrip, ROUND_TRIP_MIN_SECONDS } from '@/application/confirm-round-trips.ts';
 import { DEFAULT_VISIT_DETECTION_OPTIONS } from '@/application/detect-visits.ts';
 import { distanceMeters } from '@/application/replay-geofence.ts';
 import { AreaMoveTracker } from '@/application/track-area-moves.ts';
@@ -57,10 +58,13 @@ export async function observedRouteTrips(history: History, userId: string, route
     if (events.some((e) => e.areaId === route.fromAreaId && e._type === 'area.entered'))
       insideOrigin = true;
     for (const move of tracker.applyFix(events)) {
+      // Short returns need fixes to tell them from drift; an observed route needs more anyway.
+      if (isRoundTrip(move) && move.arrivedAt - move.leftAt <= ROUND_TRIP_MIN_SECONDS) continue;
+      // Either end can be any area of its stay, as for route rules.
       if (
         move.leftAt === confirmedExit &&
-        move.fromAreaId === route.fromAreaId &&
-        move.toAreaId === route.toAreaId &&
+        (move.fromAreaIds ?? [move.fromAreaId]).includes(route.fromAreaId) &&
+        (move.toAreaIds ?? [move.toAreaId]).includes(route.toAreaId) &&
         move.leftAt < move.arrivedAt &&
         (await hasObservedPath(history, userId, move))
       )

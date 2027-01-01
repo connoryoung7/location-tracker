@@ -10,7 +10,7 @@ import {
   type AreaEventListRow,
   type AreaEventView,
 } from '@/application/build-area-event-view.ts';
-import { buildAreaMoveGraph, readAreaMoveGraph } from '@/application/build-area-move-graph.ts';
+import { buildAreaMoveGraph } from '@/application/build-area-move-graph.ts';
 import {
   buildAreaMoveView,
   type AreaMoveRow,
@@ -1377,14 +1377,13 @@ export function createAppServer(deps: AppDeps) {
           ? undefined
           : deps.areaEvents.listAreaEvents(userId, { limit: POSITION_EVENT_LIMIT }),
       ]);
-      const graph = await readAreaMoveGraph(
-        events,
-        areas,
-        { since: range.from, until: range.to },
-        userId,
-        deps.locations,
-      );
-      if (latest) graph.position = buildAreaMoveGraph(latest, areas).position;
+      const { locations } = deps;
+      const graph = await buildAreaMoveGraph(events, areas, {
+        since: range.from,
+        until: range.to,
+        ...(locations && { fixes: (fixRange) => locations.listLocations(userId, fixRange) }),
+      });
+      if (latest) graph.position = (await buildAreaMoveGraph(latest, areas)).position;
       res
         .type('html')
         .send(renderMovesFragment(buildAreaMoveView(userId, graph, { timeZone, areas })));

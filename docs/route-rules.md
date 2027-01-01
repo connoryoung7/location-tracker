@@ -13,8 +13,8 @@ and otherwise only written to the server log.
 The **Route rules** panel in the map UI lists the selected user's rules, each with
 its path, its limits and when it last fired. From there:
 
-- **Notify me**, on any row of [Moves between areas](area-moves.md), sets up a
-  two-step rule for that move.
+- **Notify me**, on any row of [Moves between areas](area-moves.md) except a
+  round trip, sets up a two-step rule for that move.
 - **New rule** builds a longer path: pick the areas in order (**Add a step** shows
   one more, up to 10), how many stops are allowed between steps, and an optional
   time limit.
@@ -74,9 +74,14 @@ Each rule is a small state machine: it waits at one step for the next.
   Grocery → Home fires; Pickleball → Cafe → Grocery → Gas → Home doesn't. The limit
   applies to each gap on its own. With 0, the default, the moves must come back
   to back.
-- **What a stop is.** Arriving at any other saved area: one move in the
+- **What a stop is.** Arriving at any other stay: one move in the
   [move graph](area-moves.md#what-counts-as-a-move). Time outside every area is
-  not a stop, and neither is leaving an area and coming straight back.
+  not a stop, and neither is a [round trip](area-moves.md#round-trips), leaving a
+  place and coming back to it. A round trip never completes a rule either.
+- **Nested areas.** A stay in several areas at once, such as Home inside the
+  Neighbourhood, is one visit, and a step is at it when it is any of them. A rule
+  from the Neighbourhood to Work fires on leaving Home for Work, though the move is
+  named Home → Work, and so does a rule from Home.
 - **Time limit.** Optional, from leaving the first step to arriving at the last.
   It keeps Pickleball on Monday and Home on Friday from counting as one trip.
 - **Starting over.** If the user goes back to the first step on the way, the

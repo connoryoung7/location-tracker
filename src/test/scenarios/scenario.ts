@@ -112,8 +112,16 @@ export type DeliveryRule =
 export type ScenarioExpectation = {
   /** `R1 entered Home 07:00`: every stored area event, in time order. */
   areaEvents: string[];
-  /** `R1 Home → Courts 08:00–08:20`: every published move, in order. */
+  /**
+   * `R1 Home → Courts 08:00–08:20`: every published move, in order, named as
+   * its stays stood when it was published.
+   */
   moves?: string[];
+  /**
+   * `R1 Home → Courts 08:00–08:20`: every trip on the scenario's date, per
+   * device, as the map's Trips view lists them from stored history.
+   */
+  trips?: string[];
   /** Location rows stored per device. */
   storedFixes?: Record<string, number>;
   /**
@@ -134,6 +142,7 @@ export type ScenarioExpectation = {
 export type ScenarioOutcome = {
   areaEvents: string[];
   moves: string[];
+  trips: string[];
   storedFixes: Record<string, number>;
   visits: string[];
   /** Empty unless the scenario expects totals, which name the window. */

@@ -142,6 +142,71 @@ describe('matchRouteRule', () => {
     expect(matchRouteRule(rule, moves)).toBeUndefined();
     expect(matchRouteRule({ ...rule, maxStops: 3 }, moves)).toMatchObject({ stopCount: 3 });
   });
+
+  describe('with stays in several areas', () => {
+    /** Home inside the Neighbourhood to Work, then back into both. */
+    const moves: AreaMove[] = [
+      {
+        fromAreaId: 'home',
+        toAreaId: 'work',
+        fromAreaIds: ['home', 'neighbourhood'],
+        toAreaIds: ['work'],
+        leftAt: 0,
+        arrivedAt: 600,
+      },
+      {
+        fromAreaId: 'work',
+        toAreaId: 'home',
+        fromAreaIds: ['work'],
+        toAreaIds: ['home', 'neighbourhood'],
+        leftAt: HOUR,
+        arrivedAt: HOUR + 600,
+      },
+    ];
+
+    test('a step is at a stay when it is any of the stay’s areas', () => {
+      expect(
+        matchRouteRule(buildRouteRule({ steps: ['neighbourhood', 'work'] }), moves.slice(0, 1)),
+      ).toMatchObject({ startedAt: 0, stopCount: 0 });
+      expect(
+        matchRouteRule(buildRouteRule({ steps: ['home', 'work'] }), moves.slice(0, 1)),
+      ).toMatchObject({ startedAt: 0, stopCount: 0 });
+      expect(
+        matchRouteRule(buildRouteRule({ steps: ['work', 'neighbourhood'] }), moves),
+      ).toMatchObject({ startedAt: HOUR, arrivedAt: HOUR + 600 });
+    });
+
+    test('two areas of one stay are one visit, not a route between them', () => {
+      const rule = buildRouteRule({ steps: ['neighbourhood', 'home'] });
+
+      expect(matchRouteRule(rule, moves)).toBeUndefined();
+    });
+  });
+
+  describe('round trips', () => {
+    const walkAroundTheBlock = (leftAt: number): AreaMove => ({
+      fromAreaId: 'home',
+      toAreaId: 'home',
+      leftAt,
+      arrivedAt: leftAt + 1_200,
+    });
+
+    test('never complete a rule, even one ending where they come back to', () => {
+      const rule = buildRouteRule({ steps: ['work', 'home'], maxStops: 2 });
+      const moves = [...walk('work', 'home'), walkAroundTheBlock(2 * HOUR)];
+
+      expect(matchRouteRule(rule, moves.slice(0, 1))).toBeDefined();
+      expect(matchRouteRule(rule, moves)).toBeUndefined();
+    });
+
+    test('are not stops: the stay they leave from and come back to is one visit', () => {
+      const rule = buildRouteRule({ steps: ['work', 'gym'], maxStops: 1 });
+      const [toHome, toGym] = walk('work', 'home', 'gym');
+      const moves = [toHome!, walkAroundTheBlock(700), walkAroundTheBlock(2_000), toGym!];
+
+      expect(matchRouteRule(rule, moves)).toMatchObject({ startedAt: 0, stopCount: 1 });
+    });
+  });
 });
 
 describe('findCompletedRouteRules', () => {

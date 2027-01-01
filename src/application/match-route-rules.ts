@@ -1,3 +1,4 @@
+import { isRoundTrip } from '@/application/confirm-round-trips.ts';
 import type { AreaMove, RouteRule } from '@/domain/types.ts';
 
 /** A route rule the user's latest move has just completed. */
@@ -11,29 +12,36 @@ export type RouteRuleMatch = {
   stopCount: number;
 };
 
-/** One area the user was at, in the order they got there. */
+/** One stay the user had, in the order they got there. */
 type Visit = {
+  /** The area the stay is named after. */
   areaId: string;
+  /** Every area of the stay: a step is at this visit if it is any of them. */
+  areaIds: Set<string>;
   /** When they left it, if they have; from the move that took them away. */
   leftAt?: number;
 };
 
 /**
- * The areas the user went through, in order, as their moves describe them.
- * Moves normally chain (each leaves the area the last one arrived at); when
- * one doesn't, such as after a gap in the history, the area it leaves is
- * counted as one more visit rather than joined to the one before.
+ * The stays the user went through, in order, as their moves describe them.
+ * Moves normally chain (each leaves the stay the last one arrived at); when
+ * one doesn't, such as after a gap in the history, the stay it leaves is
+ * counted as one more visit rather than joined to the one before. A round
+ * trip comes back to the same stay, so it adds no visit.
  */
 function visitsOf(moves: AreaMove[]): Visit[] {
   const visits: Visit[] = [];
   for (const move of moves) {
+    if (isRoundTrip(move)) continue;
     const last = visits.at(-1);
+    const fromAreaIds = move.fromAreaIds ?? [move.fromAreaId];
     if (last && last.areaId === move.fromAreaId && last.leftAt === undefined) {
       last.leftAt = move.leftAt;
+      for (const areaId of fromAreaIds) last.areaIds.add(areaId);
     } else {
-      visits.push({ areaId: move.fromAreaId, leftAt: move.leftAt });
+      visits.push({ areaId: move.fromAreaId, areaIds: new Set(fromAreaIds), leftAt: move.leftAt });
     }
-    visits.push({ areaId: move.toAreaId });
+    visits.push({ areaId: move.toAreaId, areaIds: new Set(move.toAreaIds ?? [move.toAreaId]) });
   }
   return visits;
 }
@@ -42,7 +50,10 @@ function visitsOf(moves: AreaMove[]): Visit[] {
  * Whether the last of `moves` completes `rule`, and if so how.
  *
  * Each rule is a small state machine over the user's visits: it waits at one
- * step for the next one, allowing up to `maxStops` other areas on the way.
+ * step for the next one, allowing up to `maxStops` other stays on the way. A
+ * step is at a stay when it is any of the stay's areas, so a rule from the
+ * Neighbourhood fires on leaving Home inside it. Round trips are not moves
+ * between steps: a step can't follow itself, and coming back adds no stop.
  * Rather than keep that state, this works it out from the moves that led
  * here, so it needs nothing stored and agrees with the move graph.
  *
@@ -57,7 +68,10 @@ function visitsOf(moves: AreaMove[]): Visit[] {
 export function matchRouteRule(rule: RouteRule, moves: AreaMove[]): RouteRuleMatch | undefined {
   const lastMove = moves.at(-1);
   const lastStep = rule.steps.at(-1);
-  if (!lastMove || rule.steps.length < 2 || lastMove.toAreaId !== lastStep) return undefined;
+  if (!lastMove || isRoundTrip(lastMove) || rule.steps.length < 2 || lastStep === undefined) {
+    return undefined;
+  }
+  if (!(lastMove.toAreaIds ?? [lastMove.toAreaId]).includes(lastStep)) return undefined;
 
   const visits = visitsOf(moves);
   const end = visits.length - 1;
@@ -70,7 +84,7 @@ export function matchRouteRule(rule: RouteRule, moves: AreaMove[]): RouteRuleMat
     const next = reachable;
     reachable = [];
     for (let position = end - 1; position >= 0; position -= 1) {
-      if (visits[position]!.areaId !== rule.steps[step]) continue;
+      if (!visits[position]!.areaIds.has(rule.steps[step]!)) continue;
       const canContinue = next.some(
         (nextPosition) => nextPosition > position && nextPosition - position - 1 <= rule.maxStops,
       );

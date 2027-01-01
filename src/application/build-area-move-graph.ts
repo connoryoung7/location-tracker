@@ -1,11 +1,7 @@
-import type { LocationHistoryRepository } from '@/domain/ports.ts';
 import type { GeofenceEvent } from '@/domain/events.ts';
 import type { Area, AreaMove, AreaPosition } from '@/domain/types.ts';
-import {
-  AreaMoveTracker,
-  confirmedMoves,
-  groupEventsByFix,
-} from '@/application/track-area-moves.ts';
+import { confirmRoundTrips, type UserFixes } from '@/application/confirm-round-trips.ts';
+import { AreaMoveTracker, groupEventsByFix } from '@/application/track-area-moves.ts';
 
 /** Every move a user made from one area to another, counted together. */
 export type AreaMoveEdge = {
@@ -20,7 +16,8 @@ export type AreaMoveEdge = {
 
 /**
  * A user's places and how they move between them. Nodes are the user's
- * current areas; an edge A → B counts the moves from A to B.
+ * current areas; an edge A → B counts the moves from A to B, and an edge
+ * A → A the round trips.
  */
 export type AreaMoveGraph = {
   /** The areas that appear in an edge or are the user's position, in no particular order. */
@@ -42,6 +39,8 @@ export type AreaMoveGraphOptions = {
   until?: number;
   /** How many of the latest moves `recentMoves` keeps. */
   recentMoveLimit?: number;
+  /** The user's fixes, to tell a short round trip from GPS drift; without them only long ones count. */
+  fixes?: UserFixes;
 };
 
 const DEFAULT_RECENT_MOVE_LIMIT = 5;
@@ -53,54 +52,32 @@ const DEFAULT_RECENT_MOVE_LIMIT = 5;
  * Moves to or from an area the user no longer has are left out: there is no
  * circle left to draw them from. They still happened, though, so the tracker
  * sees every event and a deleted area in between never joins up the areas
- * either side of it.
+ * either side of it. Round trips count only when `confirmRoundTrips` does.
  */
-export function buildAreaMoveGraph(
+export async function buildAreaMoveGraph(
   events: GeofenceEvent[],
   areas: Area[],
   options: AreaMoveGraphOptions = {},
-): AreaMoveGraph {
-  const tracker = new AreaMoveTracker();
-  const moves = groupEventsByFix(events).flatMap((fix) => tracker.applyFix(fix));
-  return graphFromMoves(moves, tracker.position, areas, options);
-}
-
-export async function readAreaMoveGraph(
-  events: GeofenceEvent[],
-  areas: Area[],
-  options: AreaMoveGraphOptions,
-  userId: string,
-  history?: Pick<LocationHistoryRepository, 'listLocations'>,
-) {
-  const tracker = new AreaMoveTracker();
-  const candidates = groupEventsByFix(events).flatMap((fix) => tracker.applyFix(fix, true));
-  return graphFromMoves(
-    await confirmedMoves(candidates, userId, areas, history),
-    tracker.position,
-    areas,
-    options,
-  );
-}
-
-export function graphFromMoves(
-  allMoves: AreaMove[],
-  position: AreaPosition,
-  areas: Area[],
-  options: AreaMoveGraphOptions,
-) {
+): Promise<AreaMoveGraph> {
   const {
-    since = -Infinity,
-    until = Infinity,
+    since = Number.NEGATIVE_INFINITY,
+    until = Number.POSITIVE_INFINITY,
     recentMoveLimit = DEFAULT_RECENT_MOVE_LIMIT,
   } = options;
   const areasById = new Map(areas.map((area) => [area.id, area]));
-  const moves = allMoves.filter(
-    (m) =>
-      m.arrivedAt >= since &&
-      m.arrivedAt < until &&
-      areasById.has(m.fromAreaId) &&
-      areasById.has(m.toAreaId),
+
+  const tracker = new AreaMoveTracker(areas);
+  for (const fix of groupEventsByFix(events)) tracker.applyFix(fix);
+  // Named once every event is in, so each stay is named after all its areas.
+  const inPeriod = tracker.moves.filter(
+    (move) =>
+      move.arrivedAt >= since &&
+      move.arrivedAt < until &&
+      areasById.has(move.fromAreaId) &&
+      areasById.has(move.toAreaId),
   );
+  const moves: AreaMove[] = await confirmRoundTrips(inPeriod, areas, options.fixes);
+
   const edges = new Map<string, { edge: AreaMoveEdge; travelSeconds: number[] }>();
   for (const move of moves) {
     // JSON, so no area ID can collide with another pair however it is spelt.
@@ -125,6 +102,7 @@ export function graphFromMoves(
     .map(({ edge, travelSeconds }) => ({ ...edge, medianTravelSeconds: median(travelSeconds) }))
     .sort((a, b) => b.count - a.count || b.lastArrivedAt - a.lastArrivedAt);
 
+  const { position } = tracker;
   const nodeIds = new Set(sortedEdges.flatMap((edge) => [edge.fromAreaId, edge.toAreaId]));
   if (position.kind === 'at') nodeIds.add(position.areaId);
   if (position.kind === 'travelling') nodeIds.add(position.fromAreaId);

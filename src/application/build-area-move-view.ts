@@ -2,7 +2,7 @@ import type { AreaMoveGraph } from '@/application/build-area-move-graph.ts';
 import { resolveTimeZone } from '@/application/build-area-event-view.ts';
 import type { Area, AreaMove } from '@/domain/types.ts';
 
-/** One edge of the graph: every move from one area to another. */
+/** One edge of the graph: every move from one area to another, or back to it. */
 export type AreaMoveRow = {
   /** Identifies the edge within one view, for linking its line, arrow and list row. */
   edgeId: string;
@@ -17,7 +17,7 @@ export type AreaMoveRow = {
   lastArrivedLabel: string;
   /** How long the move takes, e.g. `usually 25 min`. */
   travelLabel: string;
-  /** `[west, south, east, north]` around both areas' centres, for framing the move. */
+  /** `[west, south, east, north]` around both areas' centres, or a round trip's loop, for framing the move. */
   bounds: [number, number, number, number];
 };
 
@@ -45,7 +45,10 @@ export type AreaPositionView = {
   summary: string;
 };
 
-/** The curved line drawn for one edge, from the first area's centre to the second's. */
+/**
+ * The curved line drawn for one edge, from the first area's centre to the
+ * second's, or a loop out of and back into the area's centre for round trips.
+ */
 export type AreaMoveLineFeature = {
   type: 'Feature';
   geometry: { type: 'LineString'; coordinates: [number, number][] };
@@ -107,6 +110,13 @@ const CURVE_OFFSET = 0.2;
 const CURVE_SEGMENTS = 32;
 /** Edges shorter than this (in Mercator units, about a metre at the equator) are not drawn. */
 const MIN_DRAWN_LENGTH = 1e-7;
+/** How far a round trip's loop reaches from its area's centre, in radii: well clear of the circle. */
+const LOOP_REACH = 3;
+/** The way loops point, in degrees anticlockwise from east: north-east. */
+const LOOP_DIRECTION_DEGREES = 45;
+/** Half the angle between a loop's two sides where they leave the centre. */
+const LOOP_SPREAD_DEGREES = 30;
+const EARTH_RADIUS_METERS = 6_371_008.8;
 
 /**
  * Turns a user's move graph into the list rows, position line and map lines the
@@ -135,6 +145,10 @@ export function buildAreaMoveView(
     // The graph only keeps edges between current areas, so this is belt and braces.
     if (!from || !to) return;
 
+    const isLoop = edge.fromAreaId === edge.toAreaId;
+    const curve = isLoop
+      ? loopAround([from.lon, from.lat], from.radius)
+      : curveBetween([from.lon, from.lat], [to.lon, to.lat]);
     const row: AreaMoveRow = {
       edgeId: `move-${index}`,
       fromAreaId: edge.fromAreaId,
@@ -145,18 +159,18 @@ export function buildAreaMoveView(
       lastArrivedIso: new Date(edge.lastArrivedAt * 1000).toISOString(),
       lastArrivedLabel: formatMoment(edge.lastArrivedAt),
       travelLabel: `${edge.count === 1 ? 'took' : 'usually'} ${formatTravelTime(edge.medianTravelSeconds)}`,
-      bounds: [
-        Math.min(from.lon, to.lon),
-        Math.min(from.lat, to.lat),
-        Math.max(from.lon, to.lon),
-        Math.max(from.lat, to.lat),
-      ],
+      bounds: boundsOf(
+        isLoop && curve
+          ? curve.line
+          : [
+              [from.lon, from.lat],
+              [to.lon, to.lat],
+            ],
+      ),
     };
     rows.push(row);
     edgeIds.set(edgeKey(edge.fromAreaId, edge.toAreaId), row.edgeId);
 
-    const curve =
-      from.id === to.id ? loopAt(from) : curveBetween([from.lon, from.lat], [to.lon, to.lat]);
     if (!curve) return;
     const weight = edge.count / busiest;
     features.push(
@@ -262,6 +276,30 @@ export function formatTravelTime(seconds: number): string {
 
 type Point = [number, number];
 
+/** A line to draw for an edge, with where its arrowhead goes and which way it points. */
+export type EdgeCurve = {
+  line: Point[];
+  midpoint: Point;
+  /** Degrees clockwise from north. */
+  bearing: number;
+};
+
+/** `[west, south, east, north]` around `points`. */
+function boundsOf(points: Point[]): [number, number, number, number] {
+  const lons = points.map(([lon]) => lon);
+  const lats = points.map(([, lat]) => lat);
+  return [Math.min(...lons), Math.min(...lats), Math.max(...lons), Math.max(...lats)];
+}
+
+/** Samples a curve given in Mercator units, as `[lon, lat]` points from `t = 0` to `1`. */
+function sampleCurve(at: (t: number) => Point): Point[] {
+  const line: Point[] = [];
+  for (let segment = 0; segment <= CURVE_SEGMENTS; segment += 1) {
+    line.push(fromMercator(at(segment / CURVE_SEGMENTS)));
+  }
+  return line;
+}
+
 /** Web Mercator, in radians, so curves and bearings look right on the map. */
 function toMercator([lon, lat]: Point): Point {
   const rad = Math.PI / 180;
@@ -273,27 +311,11 @@ function fromMercator([x, y]: Point): Point {
   return [x * deg, (2 * Math.atan(Math.exp(y)) - Math.PI / 2) * deg];
 }
 
-function loopAt(area: Area) {
-  const line: Point[] = [];
-  const radius = Math.max(50, area.radius) / 111320;
-  for (let i = 0; i <= CURVE_SEGMENTS; i++) {
-    const angle = (i * 2 * Math.PI) / CURVE_SEGMENTS;
-    line.push([
-      area.lon + (radius * Math.sin(angle)) / Math.max(0.01, Math.cos((area.lat * Math.PI) / 180)),
-      area.lat + radius * (1 - Math.cos(angle)),
-    ]);
-  }
-  return { line, midpoint: line[Math.floor(CURVE_SEGMENTS / 2)]!, bearing: 270 };
-}
-
 /**
  * A quadratic Bézier from `from` to `to`, bowed to the right of the way it goes.
  * Undefined when the two points are too close to draw a line between.
  */
-export function curveBetween(
-  from: Point,
-  to: Point,
-): { line: Point[]; midpoint: Point; bearing: number } | undefined {
+export function curveBetween(from: Point, to: Point): EdgeCurve | undefined {
   const start = toMercator(from);
   const end = toMercator(to);
   const dx = end[0] - start[0];
@@ -312,15 +334,49 @@ export function curveBetween(
     return [a * start[0] + b * control[0] + c * end[0], a * start[1] + b * control[1] + c * end[1]];
   };
 
-  const line: Point[] = [];
-  for (let segment = 0; segment <= CURVE_SEGMENTS; segment += 1) {
-    line.push(fromMercator(at(segment / CURVE_SEGMENTS)));
-  }
+  const line = sampleCurve(at);
   // Pin the ends exactly, free of round-trip floating-point error.
   line[0] = from;
   line[CURVE_SEGMENTS] = to;
 
   // Halfway along a quadratic Bézier, its direction is the chord's.
   const bearing = ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360;
+  return { line, midpoint: fromMercator(at(0.5)), bearing };
+}
+
+/**
+ * A teardrop loop out of `centre` and back, for round trips: a cubic Bézier
+ * whose far end is {@link LOOP_REACH} radii to the north-east. It goes out on
+ * its northern side and comes back on its eastern one, so like every other
+ * edge it turns to the right, and its arrow sits at the far end.
+ */
+export function loopAround(centre: Point, radiusMeters: number): EdgeCurve {
+  const start = toMercator(centre);
+  // Mercator is conformal: a metre is the same length either way at one latitude.
+  const metre = 1 / (EARTH_RADIUS_METERS * Math.cos((centre[1] * Math.PI) / 180));
+  const rad = Math.PI / 180;
+  const spread = LOOP_SPREAD_DEGREES * rad;
+  const direction = LOOP_DIRECTION_DEGREES * rad;
+  // The far end, at t = 0.5, lies 3/4 · arm · cos(spread) from the centre.
+  const arm = (LOOP_REACH * radiusMeters * metre) / (0.75 * Math.cos(spread));
+  const control = (angle: number): Point => [
+    start[0] + arm * Math.cos(angle),
+    start[1] + arm * Math.sin(angle),
+  ];
+  const out = control(direction + spread);
+  const back = control(direction - spread);
+  const at = (t: number): Point => {
+    const a = (1 - t) ** 3 + t ** 3;
+    const b = 3 * (1 - t) ** 2 * t;
+    const c = 3 * (1 - t) * t ** 2;
+    return [a * start[0] + b * out[0] + c * back[0], a * start[1] + b * out[1] + c * back[1]];
+  };
+
+  const line = sampleCurve(at);
+  line[0] = centre;
+  line[CURVE_SEGMENTS] = centre;
+
+  // Halfway along, the direction is from the outward control point to the return one.
+  const bearing = ((Math.atan2(back[0] - out[0], back[1] - out[1]) * 180) / Math.PI + 360) % 360;
   return { line, midpoint: fromMercator(at(0.5)), bearing };
 }

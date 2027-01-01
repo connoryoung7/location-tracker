@@ -3,7 +3,7 @@ import type { Scenario } from '@/test/scenarios/scenario.ts';
 /**
  * Two users meet at the same café at the same moment. Only P1 has saved it as
  * an area, so only P1 enters it: a user's areas never apply to anyone else.
- * P2 leaves home and comes back, which is not a move.
+ * P2 leaves home for 89 minutes and comes back: a round trip.
  */
 export const twoDevices: Scenario = {
   name: 'two-devices',
@@ -56,6 +56,11 @@ export const twoDevices: Scenario = {
       'P1 Home A → Café 09:41–10:00',
       'P2 Home B → Home B 09:46–11:15',
       'P1 Café → Home A 11:01–11:20',
+    ],
+    trips: [
+      'P1 Home A → Café 09:41–10:00',
+      'P1 Café → Home A 11:01–11:20',
+      'P2 Home B → Home B 09:46–11:15',
     ],
     visits: [
       'P1 Home A 09:00–09:41',

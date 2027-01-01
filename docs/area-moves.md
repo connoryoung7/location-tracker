@@ -6,7 +6,8 @@ are the moves between them, such as "Home → Work, 8 moves, usually 25 min".
 
 It is also what [route rules](route-rules.md) are built on: notifications that
 depend on where a user has already been ("they reached Work, having left Home"),
-not only on the area they just entered. Each row's **Notify me** sets one up.
+not only on the area they just entered. Each row's **Notify me** sets one up,
+except on a round trip, which never completes a rule.
 
 ## What you see
 
@@ -22,7 +23,9 @@ not only on the area they just entered. Each row's **Notify me** sets one up.
 - **Arrows on the map**, from one area's centre to the other's. Busier moves draw
   thicker. Each arrow bows to the right of the way it goes, so Home → Work and
   Work → Home sit side by side like two lanes instead of on top of each other.
-  Clicking a line or its arrowhead says what the move is.
+  A round trip, Home → Home, is a loop out of the area's centre and back, reaching
+  three radii to the north-east and turning right like the other arrows. Clicking
+  a line or its arrowhead says what the move is.
 
 This is the map's **Trips** view. It counts only the moves that arrived in the
 map's time frame (see [Map views](area-map-ui.md#map-views)), including one that
@@ -42,32 +45,78 @@ Moves are worked out from the user's stored area events (`area.entered` and
 live, so they could not drive notifications.
 
 `AreaMoveTracker` (`src/application/track-area-moves.ts`) reads the events in time
-order and records a move from A to B in one of two ways:
+order and records a move in one of two ways:
 
-- **Via the outside.** The user exits A, which leaves them in no area, and the next
-  area they enter is B. A return to A counts after more than five minutes outside, or when a stored fix
-  with accuracy at most 200 m (or unspecified) is more than 100 m beyond the radius.
-  Long stationary drift can meet the time threshold. The map draws these returns as loops;
-  they do not advance route rules.
+- **Via the outside.** The user exits their last area, which leaves them in none,
+  and then enters one. If it is one of the areas they just left, the move is a
+  [round trip](#round-trips).
 - **Handed over.** The user exits A while still inside B, and they entered B after
   A. Exits wait out the [geofence cushion](geofencing.md) (60 s by default), so
   walking between two areas close together usually enters B before A's exit is
   confirmed. If B was entered _before_ A instead, A sat inside B (a "Home" inside a
-  "Neighbourhood"): the user is simply back in B, and that is not a move.
+  "Neighbourhood"): the user is simply back in B, and that is not a move. Going from
+  a court back out to the club around it is no trip.
 
 The events of one location fix share a timestamp, and are applied together: exits
-before enters. Among endpoints on the same fix, use the most recently entered area,
-then the lexicographically smallest area ID for a tie. Exiting several areas together
-creates a single departure. Leaving a court while still inside its older club creates no trip.
+before enters, innermost area first, and every area the fix enters arrives at
+once. So a fix that leaves two nested areas at once is one departure, never a move
+from one to the other.
 
 A move's `leftAt` is when leaving was _confirmed_, so it runs up to the cushion late.
 For a handed-over move it is capped at the arrival time.
 
+### Stays and what they are called
+
+A move goes from one **stay** to the next: every area the user was in from
+arriving until leaving, such as both Home and the Neighbourhood around it. A stay
+is named after its **smallest area**, then its lowest area ID, so:
+
+- Leaving Home for Work is Home → Work, however many areas around Home the user
+  left on the way, and whether they left them in one fix or over ten minutes.
+- Walking from Work into the Neighbourhood and on into Home is Work → Home.
+- Areas of the same size always resolve the same way, by ID, whatever order the
+  events were stored in. Areas with no known size, such as deleted ones, name a
+  stay only when nothing else can.
+
+The graph names every move as the whole history shows it. A stay the user is still
+in gains each area they enter, so a live `area.moved` event, published on
+arriving, is named as the stay stood then: Work → Neighbourhood, where the Trips
+view later says Work → Home. Where the user is now is the smallest area they are
+inside at the moment, since they entered it.
+
+### Round trips
+
+Leaving an area and coming back to it, such as a walk around the block, is a round
+trip: Home → Home, a loop on the map. Coming back into only the Neighbourhood
+around Home is a return to the same stay, so it is still Home → Home. GPS drifting
+over the edge while the phone sits still looks the same to the geofence, so
+`confirmRoundTrips` (`src/application/confirm-round-trips.ts`) keeps a round trip
+only when one of these holds:
+
+- it lasted **longer than 5 minutes**, from leaving to coming back; or
+- a reliable fix on the way, with accuracy of 200 m or better as for
+  [visited places](visited-places.md), was **more than 100 m past the edge** of
+  every area of the stay, even allowing for that accuracy: farther than
+  `radius + 100 m + acc` from each centre.
+
+Only round trips of 5 minutes or less read fixes, and only their own minutes of
+them. Without fixes, only the time rule can keep one. A round trip that doesn't
+count changes nothing else: the user never left the stay, so the moves around it
+are named and chained as if it hadn't happened. Round trips never complete a
+[route rule](route-rules.md), and never count as a stop on one.
+
 ### Known limitations
 
-- **Deleted areas.** Moves to or from an area that no longer exists are left out,
-  since there is no circle to draw them from. They still break the chain, so
-  Work → (deleted) → Home never becomes Work → Home.
+- **Live names.** An `area.moved` event is named as its stays stood when it was
+  published, so it can name the Neighbourhood where the Trips view names Home (see
+  above).
+- **Drift that lasts.** Until the boundary margin in #79, a phone sitting just
+  inside an edge whose fixes stay outside for more than 5 minutes makes a round
+  trip. The exit times are confirmed ones, so a round trip can also read up to a
+  cushion shorter than it was.
+- **Deleted areas.** Moves to or from a stay whose areas all no longer exist are
+  left out, since there is no circle to draw them from. They still break the
+  chain, so Work → (deleted) → Home never becomes Work → Home.
 - **Gaps.** A phone that goes quiet after leaving A and reappears in B days later
   still counts as one move from A to B, with a long travel time.
 - **History.** The graph is built from the user's newest 5,000 events, which is
@@ -88,6 +137,8 @@ GET /fragments/moves?userId=&range=&from=&to=&tz=
         ▼
 buildAreaMoveGraph      AreaMoveTracker over every event;     src/application/build-area-move-graph.ts
         │               edges and trips from moves in the time frame
+        ├─► confirmRoundTrips: listLocations(user,   LocationHistoryRepository
+        │     each short round trip's minutes)
         ▼
 buildAreaMoveView       names, times, curved lines, arrows    src/application/build-area-move-view.ts
         │
@@ -111,10 +162,10 @@ glyph from the basemap.
 
 `AreaMoveTracker` is incremental: `applyFix(events)` takes one fix's events and
 returns the moves they complete. Ingestion uses it on every fix that enters or
-exits an area, replaying the user's recent events first, publishes each new move
-as an `area.moved` event and checks the user's [route rules](route-rules.md).
-Because the graph and the rules go through the same tracker, they always agree on
-what a move is.
+exits an area, replaying the user's recent events first. It publishes each new move
+as an `area.moved` event, a round trip only once `confirmRoundTrips` keeps it, and
+checks the user's [route rules](route-rules.md). Because the graph and the rules go
+through the same tracker, they always agree on what a move is.
 
 ## Route
 

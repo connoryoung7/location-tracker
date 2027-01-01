@@ -1,20 +1,17 @@
 import type { AreaMovedEvent, GeofenceEvent } from '@/domain/events.ts';
 import type {
   AreaEventRepository,
-  LocationHistoryRepository,
   AreaRepository,
   EventPublisher,
+  LocationHistoryRepository,
   Logger,
   NotificationSender,
   RouteRuleRepository,
 } from '@/domain/ports.ts';
 import type { Area, AreaMove } from '@/domain/types.ts';
+import { confirmRoundTrips } from '@/application/confirm-round-trips.ts';
 import { findCompletedRouteRules, type RouteRuleMatch } from '@/application/match-route-rules.ts';
-import {
-  AreaMoveTracker,
-  confirmedMoves,
-  groupEventsByFix,
-} from '@/application/track-area-moves.ts';
+import { AreaMoveTracker, groupEventsByFix } from '@/application/track-area-moves.ts';
 
 /**
  * How many of the user's stored events are replayed to know where they were
@@ -26,7 +23,8 @@ export const MOVE_HISTORY_EVENT_LIMIT = 500;
 
 export type HandleAreaMovesDeps = {
   areaEvents: AreaEventRepository;
-  locations?: Pick<LocationHistoryRepository, 'listLocations'>;
+  /** The user's fixes, to tell a short round trip from GPS drift. */
+  locations: Pick<LocationHistoryRepository, 'listLocations'>;
   areaRepo: AreaRepository;
   routeRules: RouteRuleRepository;
   eventPublisher: EventPublisher;
@@ -39,7 +37,8 @@ export type HandleAreaMovesDeps = {
 /**
  * Works out the moves one live location fix completes, publishes each as an
  * `area.moved` event, and sends a notification for every route rule a move
- * completes.
+ * completes. A round trip is published only once `confirmRoundTrips` counts
+ * it, and never completes a rule.
  *
  * Nothing is kept between fixes: where the user was is rebuilt from their
  * stored events before this fix, with the same `AreaMoveTracker` the move
@@ -57,20 +56,27 @@ export async function handleAreaMoves(
   const tst = events[0]?.tst;
   if (tst === undefined) return [];
 
-  const history = await deps.areaEvents.listAreaEvents(userId, {
-    limit: MOVE_HISTORY_EVENT_LIMIT,
-    before: tst,
-  });
-  const tracker = new AreaMoveTracker();
-  const pastMoves = groupEventsByFix(history).flatMap((fix) => tracker.applyFix(fix));
-  const candidates = tracker.applyFix(events, true);
-  if (!candidates.length) return [];
-  const areas = await deps.areaRepo.listAreas(userId);
-  const newMoves = await confirmedMoves(candidates, userId, areas, deps.locations);
+  const [history, areas] = await Promise.all([
+    deps.areaEvents.listAreaEvents(userId, { limit: MOVE_HISTORY_EVENT_LIMIT, before: tst }),
+    deps.areaRepo.listAreas(userId),
+  ]);
+  const tracker = new AreaMoveTracker(areas);
+  for (const fix of groupEventsByFix(history)) tracker.applyFix(fix);
+  const made = tracker.applyFix(events);
+  const newMoves = await confirmRoundTrips(made, areas, (range) =>
+    deps.locations.listLocations(userId, range),
+  );
   if (newMoves.length === 0) return [];
 
   for (const move of newMoves) {
-    const event: AreaMovedEvent = { _type: 'area.moved', userId, ...move };
+    const event: AreaMovedEvent = {
+      _type: 'area.moved',
+      userId,
+      fromAreaId: move.fromAreaId,
+      toAreaId: move.toAreaId,
+      leftAt: move.leftAt,
+      arrivedAt: move.arrivedAt,
+    };
     await deps.eventPublisher.publish(event);
   }
 
@@ -78,10 +84,12 @@ export async function handleAreaMoves(
   if (rules.length === 0) return newMoves;
 
   const areaIds = new Set(areas.map((area) => area.id));
-  const moves = pastMoves.filter((m) => m.fromAreaId !== m.toAreaId);
-  for (const move of newMoves) {
-    if (move.fromAreaId === move.toAreaId) continue;
-    moves.push(move);
+  // Named as the stays stand now; round trips are in there, and rules skip them.
+  const allMoves = tracker.moves;
+  const pastCount = allMoves.length - made.length;
+  for (const [index, move] of made.entries()) {
+    if (!newMoves.includes(move)) continue;
+    const moves = allMoves.slice(0, pastCount + index + 1);
     for (const match of findCompletedRouteRules(rules, moves, areaIds)) {
       // One rule's failure must not keep the others this fix completes from notifying.
       try {

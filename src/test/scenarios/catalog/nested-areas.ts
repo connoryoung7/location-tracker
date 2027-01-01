@@ -5,6 +5,9 @@ import type { Scenario } from '@/test/scenarios/scenario.ts';
  *
  * - Going from the court back out to its club is not a move: the club was
  *   entered first, so the user is simply back in it.
+ * - The club's stay is named after the court, its smallest area. Live, the
+ *   move in is published on reaching the club, so it names the club; the
+ *   Trips view, worked out afterwards, names the court.
  * - Walking from the café through the overlap into the bookshop is a move,
  *   handed over: the bookshop is entered before the café's exit is
  *   confirmed, so the move's departure is capped at the arrival.
@@ -65,7 +68,13 @@ export const nestedAreas: Scenario = {
     ],
     moves: [
       'N1 Home → Club 09:31–09:50',
-      'N1 Club → Café 11:11–11:25',
+      'N1 Court → Café 11:11–11:25',
+      'N1 Café → Bookshop 11:40–11:40',
+      'N1 Bookshop → Home 12:16–12:45',
+    ],
+    trips: [
+      'N1 Home → Court 09:31–09:50',
+      'N1 Court → Café 11:11–11:25',
       'N1 Café → Bookshop 11:40–11:40',
       'N1 Bookshop → Home 12:16–12:45',
     ],

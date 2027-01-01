@@ -378,13 +378,26 @@ export type PointOfInterest = {
 };
 
 /**
- * One move between two of a user's areas: they left one, and the next area
- * they arrived at was a different one. Worked out from their area events, so
- * it is only as precise as those are.
+ * One trip between a user's areas: from a stay in one or more of them to the
+ * next. Worked out from their area events, so it is only as precise as those
+ * are. A stay is named after its smallest area (see `AreaMoveTracker`), and a
+ * round trip, such as a walk around the block, goes from a place back to it.
  */
 export type AreaMove = {
+  /** The area the stay the user left is named after. */
   fromAreaId: string;
+  /** The area the stay the user arrived at is named after. */
   toAreaId: string;
+  /**
+   * Every area of the stay the user left, the one it is named after first.
+   * Absent means only `fromAreaId`.
+   */
+  fromAreaIds?: string[];
+  /**
+   * Every area of the stay the user arrived at so far, the one it is named
+   * after first. Absent means only `toAreaId`.
+   */
+  toAreaIds?: string[];
   /**
    * When leaving was confirmed (Unix epoch seconds). Exits wait out the geofence
    * cushion, so between areas close together the arrival can be confirmed
@@ -400,7 +413,7 @@ export type AreaMove = {
  * This is the "you are here" a notification rule will check progress against.
  */
 export type AreaPosition =
-  /** Inside an area. With overlapping areas, the one entered most recently. */
+  /** Inside an area. With overlapping areas, the smallest, then the lowest ID. */
   | { kind: 'at'; areaId: string; since: number }
   /** Outside every area, having last left this one. */
   | { kind: 'travelling'; fromAreaId: string; since: number }

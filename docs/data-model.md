@@ -135,4 +135,5 @@ Recorded in `src/test/scenarios/` (run `just simulate all`); the first runs as a
 
 - **Drift across an edge is an exit** (`boundary-drift`, #79): no margin around the circle.
 - **Lost Redis membership** re-enters areas (see Redis keys above).
-- **Late moves are not notified** (`offline-sync`): by design for now, see above.
+- **Late moves are not notified** (`offline-sync`): by design for now, see above. The map still lists them as
+  trips, worked out from history.
