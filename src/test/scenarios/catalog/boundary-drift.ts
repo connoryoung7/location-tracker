@@ -24,6 +24,6 @@ export const boundaryDrift: Scenario = {
       ],
     },
   ],
-  expected: { areaEvents: ['B1 entered Home 20:00'], moves: [] },
+  expected: { areaEvents: ['B1 entered Home 20:00'], moves: [], visits: ['B1 Home 20:00– open'] },
   knownIssue: { issue: 79, summary: 'no boundary margin, so drift across the edge is an exit' },
 };

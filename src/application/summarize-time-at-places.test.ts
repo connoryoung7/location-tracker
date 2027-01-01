@@ -7,7 +7,7 @@ import { PostgresLocationRepository } from '@/repository/location-repository/pos
 import { SqliteLocationRepository } from '@/repository/location-repository/sqlite.repository.ts';
 import { runMigrations } from '@/infrastructure/persistence/migrate.ts';
 import { summarizeTimeAtPlaces } from '@/application/summarize-time-at-places.ts';
-import { zonedDayRange } from '@/application/zoned-day.ts';
+import { addDays, zonedDateKey, zonedDayRange } from '@/application/zoned-day.ts';
 import { registerVisitDashboard } from '@/infrastructure/http/visit-dashboard.ts';
 import { postgresTestUrl } from '@/test/services.ts';
 
@@ -177,5 +177,176 @@ test('dashboard place drill-down and return preserve the selected dates', async 
     );
   } finally {
     server.close();
+  }
+});
+
+/** A week ending on the day clocks fall back, so one of its days is 25 hours long. */
+const WEEK = { firstDay: '2026-10-26', lastDay: '2026-11-01', timeZone: 'America/New_York' };
+const weekWindow = () => ({
+  from: zonedDayRange(WEEK.firstDay, WEEK.timeZone).from,
+  to: zonedDayRange(WEEK.lastDay, WEEK.timeZone).to,
+  timeZone: WEEK.timeZone,
+});
+
+type Interval = { areaId: string; enter: number; exit: number };
+
+/**
+ * Seeded closed visits to four areas, each area's back to back, so visits to
+ * different areas overlap freely. Some start before the window and some end
+ * after it.
+ */
+function randomVisits(seed: number, from: number, to: number): Interval[] {
+  let state = seed;
+  const random = () => {
+    state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+    return state / 2 ** 32;
+  };
+  const intervals: Interval[] = [];
+  for (const areaId of ['home', 'work', 'club', 'court']) {
+    let t = from - Math.floor(random() * 86_400);
+    while (t < to + 3600) {
+      const enter = t + Math.floor(random() * 6 * 3600);
+      const exit = enter + 60 + Math.floor(random() * 10 * 3600);
+      intervals.push({ areaId, enter, exit });
+      t = exit + 1;
+    }
+  }
+  return intervals;
+}
+
+async function saveVisits(repo: Store, userId: string, intervals: Interval[]) {
+  for (const { areaId, enter, exit } of intervals) {
+    for (const [tst, type] of [
+      [enter, 'area.entered'],
+      [exit, 'area.exited'],
+    ] as const)
+      await repo.saveAreaEvent({ _type: type, userId, areaId, tst, lat: 0, lon: 0 });
+  }
+}
+
+/** Totals worked out second by second from the intervals, independently of the summary. */
+function countSeconds(
+  intervals: Interval[],
+  window: { from: number; to: number; timeZone: string },
+) {
+  const covered = new Uint8Array(window.to - window.from);
+  const areas = new Map<string, { seconds: number; arrivals: number }>();
+  const days = new Map<string, { seconds: number; arrivals: number }>();
+  for (const { areaId, enter, exit } of intervals) {
+    if (exit <= window.from || enter >= window.to) continue;
+    const [start, end] = [Math.max(enter, window.from), Math.min(exit, window.to)];
+    const area = areas.get(areaId) ?? { seconds: 0, arrivals: 0 };
+    areas.set(areaId, area);
+    area.seconds += end - start;
+    covered.fill(1, start - window.from, end - window.from);
+    if (enter >= window.from) {
+      area.arrivals++;
+      const date = zonedDateKey(enter * 1000, window.timeZone);
+      const day = days.get(date) ?? { seconds: 0, arrivals: 0 };
+      days.set(date, { ...day, arrivals: day.arrivals + 1 });
+    }
+  }
+  for (let date = WEEK.firstDay; date <= WEEK.lastDay; date = addDays(date, 1)) {
+    const range = zonedDayRange(date, window.timeZone);
+    let seconds = 0;
+    for (let t = range.from; t < range.to; t++) seconds += covered[t - window.from]!;
+    const day = days.get(date) ?? { seconds: 0, arrivals: 0 };
+    if (seconds || day.arrivals) days.set(date, { ...day, seconds });
+  }
+  return {
+    totalSeconds: covered.reduce((sum, second) => sum + second, 0),
+    areas: Object.fromEntries(areas),
+    days: Object.fromEntries([...days].sort(([a], [b]) => a.localeCompare(b))),
+  };
+}
+
+test('weekly totals reconcile exactly to the visits underneath them, across seeds', async () => {
+  const window = weekWindow();
+  let sawOverlap = false;
+  for (let seed = 1; seed <= 10; seed++) {
+    const { repo, close } = sqlite();
+    try {
+      const intervals = randomVisits(seed, window.from, window.to);
+      await saveVisits(repo, 'W1', intervals);
+      const report = await summarizeTimeAtPlaces('W1', window, repo);
+      const counted = countSeconds(intervals, window);
+
+      expect(report.totalSeconds).toBe(counted.totalSeconds);
+      expect(
+        Object.fromEntries(
+          report.days.map(({ date, seconds, arrivals }) => [date, { seconds, arrivals }]),
+        ),
+      ).toEqual(counted.days);
+      expect(
+        Object.fromEntries(
+          report.areas.map(({ areaId, seconds, arrivals }) => [areaId, { seconds, arrivals }]),
+        ),
+      ).toEqual(counted.areas);
+      // Each area's total is the sum of its own visits as reported.
+      for (const area of report.areas) {
+        const own = report.visits.filter((visit) => visit.areaId === area.areaId);
+        expect(own.reduce((sum, visit) => sum + visit.seconds, 0)).toBe(area.seconds);
+      }
+      const areaSum = report.areas.reduce((sum, area) => sum + area.seconds, 0);
+      if (areaSum > report.totalSeconds) {
+        sawOverlap = true;
+        expect(report.areas.some((area) => area.overlapping)).toBe(true);
+      }
+    } finally {
+      close();
+    }
+  }
+  expect(sawOverlap).toBe(true);
+});
+
+test('the dashboard shows exactly the totals /analytics/summary gives for the same week', async () => {
+  const { repo, close } = sqlite();
+  const window = weekWindow();
+  await saveVisits(repo, 'W1', randomVisits(3, window.from, window.to));
+  const app = express();
+  registerVisitDashboard(app, repo, () => true);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw Error('Missing port');
+  const origin = `http://127.0.0.1:${address.port}`;
+  try {
+    const query = { userId: 'W1', tz: WEEK.timeZone };
+    const response = await fetch(
+      `${origin}/analytics/summary?${new URLSearchParams({ ...query, from: String(window.from), to: String(window.to) })}`,
+    );
+    const summary = (await response.json()) as Omit<
+      Awaited<ReturnType<typeof summarizeTimeAtPlaces>>,
+      'visits'
+    >;
+    const url = `${origin}/visit-dashboard?${new URLSearchParams({ ...query, from: WEEK.firstDay, to: WEEK.lastDay })}`;
+    const page = new Window({ url });
+    page.document.body.innerHTML = await (await fetch(url)).text();
+    const document = page.document;
+    const duration = (n: number) =>
+      `${Math.floor(n / 3600)}h ${Math.floor((n % 3600) / 60)}m ${n % 60}s`;
+    const table = (caption: string) =>
+      [...document.querySelectorAll('table')]
+        .find((candidate) => candidate.querySelector('caption')?.textContent === caption)!
+        .querySelectorAll('tr td:first-child')
+        .values()
+        .map((cell) => [...cell.parentElement!.children].map((td) => td.textContent!.trim()))
+        .toArray();
+
+    expect(summary.areas.length).toBeGreaterThan(1);
+    expect(document.querySelector('h2 + p')!.textContent).toBe(duration(summary.totalSeconds));
+    expect(table('Daily time at places')).toEqual(
+      summary.days.map((day) => [day.date, duration(day.seconds), String(day.arrivals)]),
+    );
+    expect(table('Places ranked by time')).toEqual(
+      summary.areas.map((area) => [
+        `${area.name}${area.overlapping ? ' (overlapping)' : ''}`,
+        duration(area.seconds),
+        String(area.arrivals),
+      ]),
+    );
+  } finally {
+    server.close();
+    close();
   }
 });

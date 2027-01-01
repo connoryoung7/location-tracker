@@ -53,5 +53,24 @@ export const twoDevices: Scenario = {
       'P1 entered Home A 11:20',
     ],
     moves: ['P1 Home A → Café 09:41–10:00', 'P1 Café → Home A 11:01–11:20'],
+    visits: [
+      'P1 Home A 09:00–09:41',
+      'P1 Café 10:00–11:01',
+      'P1 Home A 11:20– open',
+      'P2 Home B 09:00–09:46',
+      'P2 Home B 11:15– open',
+    ],
+    // Each tracker's time is its own: P2 was at the café too, but it isn't P2's area.
+    totals: {
+      from: '09:00',
+      to: '11:30',
+      lines: [
+        'P1 Café 61 min, 1 arrival',
+        'P1 Home A 50 min, 2 arrivals',
+        'P1 total 111 min, 3 arrivals',
+        'P2 Home B 60 min, 2 arrivals',
+        'P2 total 60 min, 2 arrivals',
+      ],
+    },
   },
 };

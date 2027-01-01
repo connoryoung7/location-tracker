@@ -239,7 +239,13 @@ describe('diffing outcomes', () => {
   });
 
   test('checks only the sections the expectation names', () => {
-    const actual = { areaEvents: ['e'], moves: ['m'], storedFixes: { R1: 3 } };
+    const actual = {
+      areaEvents: ['e'],
+      moves: ['m'],
+      storedFixes: { R1: 3 },
+      visits: [],
+      totals: [],
+    };
     expect(diffOutcome({ areaEvents: ['e'] }, actual)).toEqual([]);
     expect(diffOutcome({ areaEvents: ['e'], storedFixes: { R1: 2 } }, actual)).toEqual([
       {

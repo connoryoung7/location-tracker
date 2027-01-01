@@ -3,6 +3,8 @@ import { Database } from 'bun:sqlite';
 import { handleAreaMoves } from '@/application/handle-area-moves.ts';
 import { handlePayload, type Deps } from '@/application/handle-payload.ts';
 import { replayAreaHistory } from '@/application/recompute-area-events.ts';
+import { summarizeTimeAtPlaces } from '@/application/summarize-time-at-places.ts';
+import { zonedDayRange } from '@/application/zoned-day.ts';
 import type { AreaMovedEvent, DomainEvent } from '@/domain/events.ts';
 import type {
   EventPublisher,
@@ -28,11 +30,12 @@ import { diffOutcome, type ScenarioDiff } from '@/test/scenarios/scenario-diff.t
 import {
   buildScenarioDeliveries,
   formatScenarioTime,
+  scenarioInstant,
   toCoordinates,
   type Scenario,
   type ScenarioBuildOptions,
   type ScenarioDelivery,
-  type ScenarioExpectation,
+  type ScenarioOutcome,
 } from '@/test/scenarios/scenario.ts';
 
 /**
@@ -59,7 +62,7 @@ export type ScenarioRunResult = {
   seed: number;
   geofence: ScenarioGeofence['kind'];
   deliveries: number;
-  actual: Required<ScenarioExpectation>;
+  actual: ScenarioOutcome;
   diff: ScenarioDiff;
   /** Errors ingestion logged. It swallows geofence failures, so they would otherwise go unseen. */
   errors: string[];
@@ -214,7 +217,7 @@ export class ScenarioRunner {
   }
 
   /** What ingestion stored and published, rendered for comparison. */
-  async outcome(scenario: Scenario, date: string): Promise<Required<ScenarioExpectation>> {
+  async outcome(scenario: Scenario, date: string): Promise<ScenarioOutcome> {
     const { timeZone } = scenario;
     const deviceOrder = scenario.devices.map(({ tid }) => tid);
     const placeName = (areaId: string) => this.areas.get(areaId)?.area.name ?? areaId;
@@ -242,6 +245,35 @@ export class ScenarioRunner {
         placeName(a.event.areaId).localeCompare(placeName(b.event.areaId)),
     );
     const verb = { 'area.entered': 'entered', 'area.exited': 'exited' } as const;
+    const visits: string[] = [];
+    const totals: string[] = [];
+    const expectedTotals = scenario.expected.totals;
+    for (const tid of deviceOrder) {
+      const userId = `${this.tidPrefix}${tid}`;
+      const day = { ...zonedDayRange(date, timeZone), timeZone };
+      for (const visit of (await summarizeTimeAtPlaces(userId, day, this.locations)).visits) {
+        const name = placeName(visit.areaId);
+        if (visit.status === 'open') visits.push(`${tid} ${name} ${at(visit.enteredAt!)}– open`);
+        else if (visit.status === 'diagnostic')
+          visits.push(`${tid} ${name} –${at(visit.exitedAt!)} unmatched exit`);
+        else visits.push(`${tid} ${name} ${at(visit.enteredAt!)}–${at(visit.exitedAt!)}`);
+      }
+      if (!expectedTotals) continue;
+      const window = {
+        from: scenarioInstant(date, expectedTotals.from, timeZone),
+        to: scenarioInstant(date, expectedTotals.to, timeZone),
+        timeZone,
+      };
+      const report = await summarizeTimeAtPlaces(userId, window, this.locations);
+      for (const area of report.areas) {
+        const overlapping = area.overlapping ? ' (overlapping)' : '';
+        totals.push(
+          `${tid} ${placeName(area.areaId)} ${minutes(area.seconds)}, ${arrivals(area.arrivals)}${overlapping}`,
+        );
+      }
+      const arrived = report.days.reduce((sum, { arrivals: count }) => sum + count, 0);
+      totals.push(`${tid} total ${minutes(report.totalSeconds)}, ${arrivals(arrived)}`);
+    }
     return {
       areaEvents: events.map(
         ({ tid, event }) =>
@@ -252,6 +284,8 @@ export class ScenarioRunner {
           `${move.userId.slice(this.tidPrefix.length)} ${placeName(move.fromAreaId)} → ${placeName(move.toAreaId)} ${at(move.leftAt)}–${at(move.arrivedAt)}`,
       ),
       storedFixes,
+      visits,
+      totals,
     };
   }
 
@@ -286,6 +320,16 @@ export class ScenarioRunner {
     } while (cursor !== '0');
     return keys;
   }
+}
+
+/** `60 min`, or `60 min 30 s` when not whole minutes, so a stray second shows. */
+function minutes(seconds: number): string {
+  const whole = Math.floor(seconds / 60);
+  return seconds % 60 ? `${whole} min ${seconds % 60} s` : `${whole} min`;
+}
+
+function arrivals(count: number): string {
+  return `${count} arrival${count === 1 ? '' : 's'}`;
 }
 
 function slug(name: string): string {

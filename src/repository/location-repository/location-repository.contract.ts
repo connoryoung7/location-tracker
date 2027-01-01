@@ -28,7 +28,8 @@ async function collect(points: AsyncIterable<LocationPayload>): Promise<Location
 /**
  * What the location repositories must do, whichever store they write to:
  * `LocationRepository`, `LocationHistoryRepository`, `AreaEventRepository`,
- * `TrackedUserRepository` and the user lock with its replay state.
+ * `TrackedUserRepository`, `VisitRepository` and the user lock with its
+ * replay state.
  */
 export function describeLocationRepositoryContract(
   name: string,
@@ -58,6 +59,31 @@ export function describeLocationRepositoryContract(
         await backend.locations.healthCheck();
         expect(await collect(backend.locations.listLocations('AB'))).toHaveLength(1);
         expect(await backend.locations.listAreaEvents('u')).toEqual([event]);
+      });
+    });
+
+    describe('fix identity', () => {
+      const fix = { _type: 'location' as const, tid: 'AB', tst: 100, lat: 1, lon: 2 };
+
+      test('a fix is stored once per tracker, time and position, and a repeat says so', async () => {
+        expect(await backend.locations.saveLocation(fix)).toBe(true);
+        expect(await backend.locations.saveLocation({ ...fix, acc: 5 })).toBe(false);
+        // Another position in the same second is another fix.
+        expect(await backend.locations.saveLocation({ ...fix, lat: 1.5 })).toBe(true);
+        expect(await backend.locations.saveLocation({ ...fix, tid: 'CD' })).toBe(true);
+
+        expect((await collect(backend.locations.listLocations('AB'))).map((p) => p.lat)).toEqual([
+          1, 1.5,
+        ]);
+      });
+
+      test('an area event is stored once per user, area, type and time', async () => {
+        await backend.locations.saveAreaEvent(event);
+        await backend.locations.saveAreaEvent({ ...event, lat: 9, areaName: 'Home' });
+        await backend.locations.saveAreaEvent({ ...event, _type: 'area.exited' });
+        await backend.locations.saveAreaEvent({ ...event, areaId: 'b' });
+
+        expect(await backend.locations.listAreaEvents('u')).toHaveLength(3);
       });
     });
 
@@ -143,6 +169,99 @@ export function describeLocationRepositoryContract(
         expect(await backend.locations.listAreaEvents('nobody')).toEqual([]);
         // Strictly before: the event at 20 itself is left out.
         expect(await backend.locations.listAreaEvents('u', { before: 20 })).toEqual([event]);
+      });
+    });
+
+    describe('VisitRepository', () => {
+      const saveEvent = (tst: number, overrides: Partial<GeofenceEvent> = {}) =>
+        backend.locations.saveAreaEvent({ ...event, tst, ...overrides });
+      const streamed = async (userId: string, from?: number, to?: number) => {
+        const events = [];
+        for await (const streamedEvent of backend.locations.streamAreaEvents(userId, from, to))
+          events.push(streamedEvent);
+        return events;
+      };
+
+      test("streams one user's area events in [from, to), by time and then arrival, with their IDs", async () => {
+        await saveEvent(30);
+        await saveEvent(10, { areaId: 'b' });
+        await saveEvent(10);
+        await saveEvent(20, { _type: 'area.exited' });
+        await saveEvent(15, { userId: 'v' });
+
+        const all = await streamed('u');
+        expect(all.map(({ tst, areaId }) => `${tst}${areaId}`)).toEqual([
+          '10b',
+          '10a',
+          '20a',
+          '30a',
+        ]);
+        expect(new Set(all.map(({ id }) => id)).size).toBe(4);
+        expect(all[0]).toMatchObject({ ...event, areaId: 'b', id: expect.any(Number) });
+        // From is inclusive, to exclusive.
+        expect((await streamed('u', 10, 30)).map(({ tst }) => tst)).toEqual([10, 10, 20]);
+        expect(await streamed('u', 31)).toEqual([]);
+        expect(await streamed('nobody')).toEqual([]);
+      });
+
+      test('streams more events than one page holds without losing or repeating any', async () => {
+        const count = 1200;
+        await backend.locations.withUserLock('u', async () => {
+          await backend.locations.replaceAreaEvents(
+            'u',
+            Array.from({ length: count }, (_, i) => ({
+              ...event,
+              tst: 1 + Math.floor(i / 2),
+              areaId: `a${i % 2}`,
+            })),
+            { inside: [], pending: [] },
+          );
+        });
+
+        const all = await streamed('u');
+        expect(all).toHaveLength(count);
+        expect(new Set(all.map(({ id }) => id)).size).toBe(count);
+        expect(all.map(({ tst }) => tst)).toEqual(
+          all.map(({ tst }) => tst).toSorted((a, b) => a - b),
+        );
+      });
+
+      test('coverage gives the first and last fix overall and within [from, to)', async () => {
+        for (const tst of [5, 20, 30, 50]) {
+          await backend.locations.saveLocation({
+            _type: 'location',
+            tid: 'AB',
+            tst,
+            lat: 0,
+            lon: 0,
+          });
+        }
+        await backend.locations.saveLocation({
+          _type: 'location',
+          tid: 'CD',
+          tst: 1,
+          lat: 0,
+          lon: 0,
+        });
+
+        expect(await backend.locations.observationCoverage('AB', 20, 50)).toEqual({
+          earliest: 5,
+          latest: 50,
+          first: 20,
+          last: 30,
+        });
+        expect(await backend.locations.observationCoverage('AB', 31, 50)).toEqual({
+          earliest: 5,
+          latest: 50,
+          first: null,
+          last: null,
+        });
+        expect(await backend.locations.observationCoverage('nobody', 0, 100)).toEqual({
+          earliest: null,
+          latest: null,
+          first: null,
+          last: null,
+        });
       });
     });
 

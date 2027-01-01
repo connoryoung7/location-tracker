@@ -8,7 +8,7 @@ import {
   mockLogger,
 } from '@/test/mocks.ts';
 import { buildLocationPayload } from '@/test/factories.ts';
-import type { GeofenceEvent } from '@/domain/events.ts';
+import { LateLocationError, type GeofenceEvent } from '@/domain/events.ts';
 
 describe('handleLocation', () => {
   test('publishes every event returned by the geofence evaluator', async () => {
@@ -68,6 +68,79 @@ describe('handleLocation', () => {
     expect(repo.saveLocation).toHaveBeenCalledTimes(1);
     expect(eventPublisher.publish).not.toHaveBeenCalled();
     expect(logger.error).toHaveBeenCalled();
+  });
+
+  test('a repeated fix is acknowledged without being evaluated again', async () => {
+    const repo = mockLocationRepository();
+    repo.saveLocation.mockResolvedValue(false);
+    const geofence = mockGeofenceEvaluator();
+    const eventPublisher = mockEventPublisher();
+    const areaMoves = mock(async () => {});
+
+    await handleLocation(buildLocationPayload(), {
+      repo,
+      logger: mockLogger(),
+      reverseGeocoder: mockGeocoder(),
+      geofence,
+      eventPublisher,
+      areaMoves,
+    });
+
+    expect(repo.saveLocation).toHaveBeenCalledTimes(1);
+    expect(geofence.evaluate).not.toHaveBeenCalled();
+    expect(eventPublisher.publish).not.toHaveBeenCalled();
+    expect(areaMoves).not.toHaveBeenCalled();
+  });
+
+  test('a repeated fix is evaluated only when the replay it follows ended before it', async () => {
+    const evaluatedAfterReplayEndingAt = async (lastEvaluatedAt: number) => {
+      const repo = mockLocationRepository();
+      repo.saveLocation.mockResolvedValue(false);
+      const geofence = { ...mockGeofenceEvaluator(), restoreState: mock(async () => {}) };
+      await handleLocation(buildLocationPayload({ tst: 100 }), {
+        repo,
+        logger: mockLogger(),
+        reverseGeocoder: mockGeocoder(),
+        geofence,
+        eventPublisher: mockEventPublisher(),
+        replayState: {
+          readReplayState: async () => ({ lastEvaluatedAt, inside: [], pending: [] }),
+          clearReplayState: async () => {},
+        },
+      });
+      expect(geofence.restoreState).toHaveBeenCalledTimes(1);
+      return geofence.evaluate.mock.calls.length > 0;
+    };
+
+    // The replay already covered the fix: nothing new to evaluate.
+    expect(await evaluatedAfterReplayEndingAt(100)).toBe(false);
+    // The replay stopped short of it, so the stored copy was never evaluated.
+    expect(await evaluatedAfterReplayEndingAt(99)).toBe(true);
+  });
+
+  test('a late fix reconciles the history instead, publishing and notifying nothing', async () => {
+    const geofence = mockGeofenceEvaluator();
+    geofence.evaluate.mockRejectedValue(new LateLocationError());
+    const eventPublisher = mockEventPublisher();
+    const logger = mockLogger();
+    const reconcile = mock(async () => {});
+    const areaMoves = mock(async () => {});
+
+    await handleLocation(buildLocationPayload({ tid: 'AB' }), {
+      repo: mockLocationRepository(),
+      logger,
+      reverseGeocoder: mockGeocoder(),
+      geofence,
+      eventPublisher,
+      reconcile,
+      areaMoves,
+    });
+
+    expect(reconcile).toHaveBeenCalledWith('AB');
+    expect(eventPublisher.publish).not.toHaveBeenCalled();
+    // Moves drive route rules, so no rule can fire for a reconciled fix.
+    expect(areaMoves).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
   test('evaluates geofence with the payload tid, lon, lat, and tst', async () => {

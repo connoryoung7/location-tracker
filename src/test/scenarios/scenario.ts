@@ -116,6 +116,28 @@ export type ScenarioExpectation = {
   moves?: string[];
   /** Location rows stored per device. */
   storedFixes?: Record<string, number>;
+  /**
+   * `R1 Home 07:00–08:00`: every visit on the scenario's date, per device, as
+   * the visit dashboard pairs them. `R1 Home 10:45– open` is still open;
+   * `R1 Home –08:00 unmatched exit` has no entry.
+   */
+  visits?: string[];
+  /**
+   * Time at places over `[from, to)`, as `/analytics/summary` gives it: per
+   * device, `R1 Courts 120 min, 1 arrival` for each place, most time first,
+   * then `R1 total 180 min, 2 arrivals` (time in any place, counted once).
+   */
+  totals?: { from: ScenarioTime; to: ScenarioTime; lines: string[] };
+};
+
+/** What a run stored and published, rendered as an expectation's sections are. */
+export type ScenarioOutcome = {
+  areaEvents: string[];
+  moves: string[];
+  storedFixes: Record<string, number>;
+  visits: string[];
+  /** Empty unless the scenario expects totals, which name the window. */
+  totals: string[];
 };
 
 /** One fix and when it reaches the server (Unix epoch seconds). */

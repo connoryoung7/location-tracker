@@ -69,5 +69,27 @@ export const nestedAreas: Scenario = {
       'N1 Café → Bookshop 11:40–11:40',
       'N1 Bookshop → Home 12:16–12:45',
     ],
+    visits: [
+      'N1 Home 09:00–09:31',
+      'N1 Club 09:50–11:11',
+      'N1 Court 10:00–11:01',
+      'N1 Café 11:25–11:46',
+      'N1 Bookshop 11:40–12:16',
+      'N1 Home 12:45– open',
+    ],
+    // Overlapping time counts once in the total: 244 minutes of visits, 177 at places.
+    // The open Home visit runs to the last fix, 12:59.
+    totals: {
+      from: '09:00',
+      to: '13:00',
+      lines: [
+        'N1 Club 81 min, 1 arrival (overlapping)',
+        'N1 Court 61 min, 1 arrival (overlapping)',
+        'N1 Home 45 min, 2 arrivals',
+        'N1 Bookshop 36 min, 1 arrival (overlapping)',
+        'N1 Café 21 min, 1 arrival (overlapping)',
+        'N1 total 177 min, 6 arrivals',
+      ],
+    },
   },
 };
