@@ -10,6 +10,7 @@ import type {
   RouteRuleRepository,
   TrackedUserRepository,
   UserLock,
+  VisitRepository,
 } from '@/domain/ports.ts';
 import { runMigrations } from '@/infrastructure/persistence/migrate.ts';
 import { PostgresAreaCategoryRepository } from '@/repository/area-category-repository/postgres.repository.ts';
@@ -26,6 +27,7 @@ export type LocationStore = LocationRepository &
   LocationHistoryRepository &
   AreaEventRepository &
   TrackedUserRepository &
+  VisitRepository &
   UserLock & { replayState: ReplayStateRepository };
 
 /**

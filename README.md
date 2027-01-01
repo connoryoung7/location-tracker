@@ -72,8 +72,9 @@ Postgres backends both run.
 
 `src/test/scenarios/catalog/` holds synthetic days: places, devices, what they observe and how their fixes reach the
 server (delayed, repeated, dropped), and what the server should make of it. The same seed always gives the same
-payloads. A scenario today's code gets wrong carries a `knownIssue` and runs as `test.failing` until it is fixed. See
-`src/test/scenarios/scenario.ts` for the format; the reference day is `reference-day.ts`.
+payloads. Each run is checked against the area events, moves, stored fixes, visits and time-at-place totals the
+scenario expects. A scenario today's code gets wrong carries a `knownIssue` and runs as `test.failing` until it is
+fixed. See `src/test/scenarios/scenario.ts` for the format; the reference day is `reference-day.ts`.
 
 ## Data model
 

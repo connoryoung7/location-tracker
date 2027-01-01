@@ -37,5 +37,6 @@ export const offlineSync: Scenario = {
   expected: {
     areaEvents: ['O1 entered Home 07:30', 'O1 exited Home 08:01', 'O1 entered Work 08:25'],
     moves: [],
+    visits: ['O1 Home 07:30–08:01', 'O1 Work 08:25– open'],
   },
 };

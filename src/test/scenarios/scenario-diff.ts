@@ -1,4 +1,4 @@
-import type { ScenarioExpectation } from '@/test/scenarios/scenario.ts';
+import type { ScenarioExpectation, ScenarioOutcome } from '@/test/scenarios/scenario.ts';
 
 /** One line of a diff: kept (` `), expected but missing (`-`), or unexpected (`+`). */
 export type ScenarioDiffLine = { op: ' ' | '-' | '+'; line: string };
@@ -10,18 +10,17 @@ export type ScenarioDiff = { section: keyof ScenarioExpectation; lines: Scenario
  * Compares an outcome with an expectation, section by section. A section the
  * expectation leaves out isn't checked.
  */
-export function diffOutcome(
-  expected: ScenarioExpectation,
-  actual: ScenarioExpectation,
-): ScenarioDiff {
+export function diffOutcome(expected: ScenarioExpectation, actual: ScenarioOutcome): ScenarioDiff {
   const sections: [keyof ScenarioExpectation, string[] | undefined, string[]][] = [
     ['areaEvents', expected.areaEvents, actual.areaEvents],
-    ['moves', expected.moves, actual.moves ?? []],
+    ['moves', expected.moves, actual.moves],
     [
       'storedFixes',
       expected.storedFixes && renderCounts(expected.storedFixes),
-      renderCounts(actual.storedFixes ?? {}),
+      renderCounts(actual.storedFixes),
     ],
+    ['visits', expected.visits, actual.visits],
+    ['totals', expected.totals?.lines, actual.totals],
   ];
   const diff: ScenarioDiff = [];
   for (const [section, wanted, got] of sections) {
