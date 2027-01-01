@@ -1,6 +1,11 @@
+import type { LocationHistoryRepository } from '@/domain/ports.ts';
 import type { GeofenceEvent } from '@/domain/events.ts';
 import type { Area, AreaMove, AreaPosition } from '@/domain/types.ts';
-import { AreaMoveTracker, groupEventsByFix } from '@/application/track-area-moves.ts';
+import {
+  AreaMoveTracker,
+  confirmedMoves,
+  groupEventsByFix,
+} from '@/application/track-area-moves.ts';
 
 /** Every move a user made from one area to another, counted together. */
 export type AreaMoveEdge = {
@@ -55,23 +60,47 @@ export function buildAreaMoveGraph(
   areas: Area[],
   options: AreaMoveGraphOptions = {},
 ): AreaMoveGraph {
+  const tracker = new AreaMoveTracker();
+  const moves = groupEventsByFix(events).flatMap((fix) => tracker.applyFix(fix));
+  return graphFromMoves(moves, tracker.position, areas, options);
+}
+
+export async function readAreaMoveGraph(
+  events: GeofenceEvent[],
+  areas: Area[],
+  options: AreaMoveGraphOptions,
+  userId: string,
+  history?: Pick<LocationHistoryRepository, 'listLocations'>,
+) {
+  const tracker = new AreaMoveTracker();
+  const candidates = groupEventsByFix(events).flatMap((fix) => tracker.applyFix(fix, true));
+  return graphFromMoves(
+    await confirmedMoves(candidates, userId, areas, history),
+    tracker.position,
+    areas,
+    options,
+  );
+}
+
+export function graphFromMoves(
+  allMoves: AreaMove[],
+  position: AreaPosition,
+  areas: Area[],
+  options: AreaMoveGraphOptions,
+) {
   const {
-    since = Number.NEGATIVE_INFINITY,
-    until = Number.POSITIVE_INFINITY,
+    since = -Infinity,
+    until = Infinity,
     recentMoveLimit = DEFAULT_RECENT_MOVE_LIMIT,
   } = options;
   const areasById = new Map(areas.map((area) => [area.id, area]));
-
-  const tracker = new AreaMoveTracker();
-  const moves: AreaMove[] = [];
-  for (const fix of groupEventsByFix(events)) {
-    for (const move of tracker.applyFix(fix)) {
-      const isInPeriod = move.arrivedAt >= since && move.arrivedAt < until;
-      if (isInPeriod && areasById.has(move.fromAreaId) && areasById.has(move.toAreaId))
-        moves.push(move);
-    }
-  }
-
+  const moves = allMoves.filter(
+    (m) =>
+      m.arrivedAt >= since &&
+      m.arrivedAt < until &&
+      areasById.has(m.fromAreaId) &&
+      areasById.has(m.toAreaId),
+  );
   const edges = new Map<string, { edge: AreaMoveEdge; travelSeconds: number[] }>();
   for (const move of moves) {
     // JSON, so no area ID can collide with another pair however it is spelt.
@@ -96,7 +125,6 @@ export function buildAreaMoveGraph(
     .map(({ edge, travelSeconds }) => ({ ...edge, medianTravelSeconds: median(travelSeconds) }))
     .sort((a, b) => b.count - a.count || b.lastArrivedAt - a.lastArrivedAt);
 
-  const { position } = tracker;
   const nodeIds = new Set(sortedEdges.flatMap((edge) => [edge.fromAreaId, edge.toAreaId]));
   if (position.kind === 'at') nodeIds.add(position.areaId);
   if (position.kind === 'travelling') nodeIds.add(position.fromAreaId);

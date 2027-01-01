@@ -10,7 +10,7 @@ import {
   type AreaEventListRow,
   type AreaEventView,
 } from '@/application/build-area-event-view.ts';
-import { buildAreaMoveGraph } from '@/application/build-area-move-graph.ts';
+import { buildAreaMoveGraph, readAreaMoveGraph } from '@/application/build-area-move-graph.ts';
 import {
   buildAreaMoveView,
   type AreaMoveRow,
@@ -507,7 +507,7 @@ function renderMoveRow(row: AreaMoveRow, userId: string): string {
           <span class="move-route">${escapeHtml(row.fromLabel)} <span aria-label="to">→</span> ${escapeHtml(row.toLabel)}</span>
           <span class="move-count">${row.count} ${row.count === 1 ? 'move' : 'moves'}</span>
           <span class="move-detail">${escapeHtml(row.travelLabel)} · last <time datetime="${row.lastArrivedIso}">${escapeHtml(row.lastArrivedLabel)}</time></span>
-        </button>${renderNotifyMeForm({ ...row, userId })}
+        </button>${row.fromAreaId === row.toAreaId ? '' : renderNotifyMeForm({ ...row, userId })}
       </li>`;
 }
 
@@ -1377,7 +1377,13 @@ export function createAppServer(deps: AppDeps) {
           ? undefined
           : deps.areaEvents.listAreaEvents(userId, { limit: POSITION_EVENT_LIMIT }),
       ]);
-      const graph = buildAreaMoveGraph(events, areas, { since: range.from, until: range.to });
+      const graph = await readAreaMoveGraph(
+        events,
+        areas,
+        { since: range.from, until: range.to },
+        userId,
+        deps.locations,
+      );
       if (latest) graph.position = buildAreaMoveGraph(latest, areas).position;
       res
         .type('html')

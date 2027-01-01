@@ -1,6 +1,7 @@
 import type { AreaMovedEvent, GeofenceEvent } from '@/domain/events.ts';
 import type {
   AreaEventRepository,
+  LocationHistoryRepository,
   AreaRepository,
   EventPublisher,
   Logger,
@@ -9,7 +10,11 @@ import type {
 } from '@/domain/ports.ts';
 import type { Area, AreaMove } from '@/domain/types.ts';
 import { findCompletedRouteRules, type RouteRuleMatch } from '@/application/match-route-rules.ts';
-import { AreaMoveTracker, groupEventsByFix } from '@/application/track-area-moves.ts';
+import {
+  AreaMoveTracker,
+  confirmedMoves,
+  groupEventsByFix,
+} from '@/application/track-area-moves.ts';
 
 /**
  * How many of the user's stored events are replayed to know where they were
@@ -21,6 +26,7 @@ export const MOVE_HISTORY_EVENT_LIMIT = 500;
 
 export type HandleAreaMovesDeps = {
   areaEvents: AreaEventRepository;
+  locations?: Pick<LocationHistoryRepository, 'listLocations'>;
   areaRepo: AreaRepository;
   routeRules: RouteRuleRepository;
   eventPublisher: EventPublisher;
@@ -57,7 +63,10 @@ export async function handleAreaMoves(
   });
   const tracker = new AreaMoveTracker();
   const pastMoves = groupEventsByFix(history).flatMap((fix) => tracker.applyFix(fix));
-  const newMoves = tracker.applyFix(events);
+  const candidates = tracker.applyFix(events, true);
+  if (!candidates.length) return [];
+  const areas = await deps.areaRepo.listAreas(userId);
+  const newMoves = await confirmedMoves(candidates, userId, areas, deps.locations);
   if (newMoves.length === 0) return [];
 
   for (const move of newMoves) {
@@ -68,10 +77,10 @@ export async function handleAreaMoves(
   const rules = (await deps.routeRules.listRules(userId)).filter((rule) => rule.isEnabled);
   if (rules.length === 0) return newMoves;
 
-  const areas = await deps.areaRepo.listAreas(userId);
   const areaIds = new Set(areas.map((area) => area.id));
-  const moves = [...pastMoves];
+  const moves = pastMoves.filter((m) => m.fromAreaId !== m.toAreaId);
   for (const move of newMoves) {
+    if (move.fromAreaId === move.toAreaId) continue;
     moves.push(move);
     for (const match of findCompletedRouteRules(rules, moves, areaIds)) {
       // One rule's failure must not keep the others this fix completes from notifying.

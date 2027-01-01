@@ -25,6 +25,7 @@ import { NtfyNotificationSender } from '@/infrastructure/notifications/ntfy.noti
 import { handleAreaMoves } from '@/application/handle-area-moves.ts';
 import type {
   AreaEventRepository,
+  LocationHistoryRepository,
   AreaRepository,
   EventPublisher,
   LocationRepository,
@@ -70,7 +71,7 @@ function buildEventPublisher(repo: LocationRepository) {
 /** Works out each fix's moves between areas and checks the user's route rules. */
 function buildAreaMoves(
   store: AreaStore,
-  areaEvents: AreaEventRepository,
+  areaEvents: AreaEventRepository & Pick<LocationHistoryRepository, 'listLocations'>,
   areaRepo: AreaRepository,
   eventPublisher: EventPublisher,
 ): Deps['areaMoves'] {
@@ -78,6 +79,7 @@ function buildAreaMoves(
   return (userId, events) =>
     handleAreaMoves(userId, events, {
       areaEvents,
+      locations: areaEvents,
       areaRepo,
       routeRules,
       eventPublisher,

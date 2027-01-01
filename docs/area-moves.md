@@ -45,7 +45,10 @@ live, so they could not drive notifications.
 order and records a move from A to B in one of two ways:
 
 - **Via the outside.** The user exits A, which leaves them in no area, and the next
-  area they enter is B. Coming straight back into A is not a move.
+  area they enter is B. A return to A counts after more than five minutes outside, or when a stored fix
+  with accuracy at most 200 m (or unspecified) is more than 100 m beyond the radius.
+  Long stationary drift can meet the time threshold. The map draws these returns as loops;
+  they do not advance route rules.
 - **Handed over.** The user exits A while still inside B, and they entered B after
   A. Exits wait out the [geofence cushion](geofencing.md) (60 s by default), so
   walking between two areas close together usually enters B before A's exit is
@@ -53,16 +56,15 @@ order and records a move from A to B in one of two ways:
   "Neighbourhood"): the user is simply back in B, and that is not a move.
 
 The events of one location fix share a timestamp, and are applied together: exits
-before enters, innermost area first. So a fix that leaves two nested areas at once
-is one departure from the outer area, never a move from one to the other.
+before enters. Among endpoints on the same fix, use the most recently entered area,
+then the lexicographically smallest area ID for a tie. Exiting several areas together
+creates a single departure. Leaving a court while still inside its older club creates no trip.
 
 A move's `leftAt` is when leaving was _confirmed_, so it runs up to the cushion late.
 For a handed-over move it is capped at the arrival time.
 
 ### Known limitations
 
-- **Overlapping areas.** A move out of nested areas comes from the outer one: leave
-  "Home" inside "Neighbourhood" for Work, and the edge is Neighbourhood → Work.
 - **Deleted areas.** Moves to or from an area that no longer exists are left out,
   since there is no circle to draw them from. They still break the chain, so
   Work → (deleted) → Home never becomes Work → Home.
