@@ -1,7 +1,15 @@
 import type { DayTimeline, TimelineEntry, TimelineLeg } from '@/application/build-day-timeline.ts';
 import { formatDuration } from '@/application/build-visited-place-view.ts';
+import { findAreaCrossings, simplifyPath } from '@/application/simplify-path.ts';
+import type { Area } from '@/domain/types.ts';
 
 const LOCALE = 'en-US';
+
+/**
+ * How far a leg's drawn line may stray from its fixes (meters): under the
+ * noise in a phone's fix, so it looks the same while carrying fewer points.
+ */
+export const ROUTE_DISPLAY_TOLERANCE_METERS = 5;
 
 type Bounds = [number, number, number, number];
 type Position = [number, number];
@@ -44,14 +52,26 @@ export type DayTimelineView = {
   featureCollection: { type: 'FeatureCollection'; features: TimelineFeature[] };
   /** Around every stop and route, or undefined when the day is empty. */
   bounds?: Bounds;
-  /** `[lon, lat, tst]`, oldest first, for playing the day back on the map. */
+  /** `[lon, lat, tst]`, oldest first, for playing the day back on the map: every fix, unsimplified. */
   track: [number, number, number][];
   /** Whether any place name came from OpenStreetMap, which must then be credited. */
   usesOpenStreetMap: boolean;
 };
 
-/** Turns a day timeline into the list rows, map features and playback track the panel renders. */
-export function buildDayTimelineView(timeline: DayTimeline): DayTimelineView {
+export type DayTimelineViewOptions = {
+  /** The user's areas: a drawn leg always keeps the fixes either side of an area's edge. */
+  areas?: readonly Pick<Area, 'lat' | 'lon' | 'radius'>[];
+};
+
+/**
+ * Turns a day timeline into the list rows, map features and playback track the
+ * panel renders. Each leg is drawn as its segments, simplified to within
+ * {@link ROUTE_DISPLAY_TOLERANCE_METERS}, so a gap stays a break.
+ */
+export function buildDayTimelineView(
+  timeline: DayTimeline,
+  { areas = [] }: DayTimelineViewOptions = {},
+): DayTimelineView {
   const { day } = timeline;
   const time = new Intl.DateTimeFormat(LOCALE, {
     timeZone: timeline.timeZone,
@@ -108,6 +128,10 @@ export function buildDayTimelineView(timeline: DayTimeline): DayTimelineView {
     };
   });
 
+  const crossings = findAreaCrossings(
+    timeline.entries.flatMap((entry) => (entry.kind === 'leg' ? entry.segments.flat() : [])),
+    areas,
+  );
   const features = timeline.entries.flatMap((entry, index): TimelineFeature[] => {
     const properties = { entryId: rows[index]!.entryId, kind: entry.kind, isPathEstimated: false };
     if (entry.kind === 'stop')
@@ -118,7 +142,10 @@ export function buildDayTimelineView(timeline: DayTimeline): DayTimelineView {
           geometry: { type: 'Point', coordinates: [entry.lon, entry.lat] },
         },
       ];
-    return entry.segments
+    return simplifyPath(entry.segments, {
+      toleranceMeters: ROUTE_DISPLAY_TOLERANCE_METERS,
+      isKept: (point) => crossings.has(point),
+    })
       .filter((segment) => segment.length >= 2)
       .map((segment) => ({
         type: 'Feature',

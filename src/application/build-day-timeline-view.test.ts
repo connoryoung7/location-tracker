@@ -168,6 +168,40 @@ describe('buildDayTimelineView', () => {
     expect(view.rows[1]!.bounds).toEqual([HOME.lon, HOME.lat, MARKET.lon, MARKET.lat]);
   });
 
+  test('draws each segment simplified, keeping its ends and either side of an area edge; plays back every fix', () => {
+    const startedAt = DAY.from + 9 * HOUR;
+    // Due east along a street, a fix every 10 s, each a metre or so off the line.
+    const street = Array.from({ length: 31 }, (_, index) => ({
+      lat: HOME.lat + (index % 2 ? 0.00001 : 0),
+      lon: HOME.lon + index * 0.001,
+      tst: startedAt + index * 10,
+    }));
+    const [first, second] = [street.slice(0, 20), street.slice(20)];
+    // A small area around one fix on the street: in after the 6th fix, out after the 7th.
+    const area = { lat: HOME.lat, lon: HOME.lon + 0.0068, radius: 40 };
+    const entry = leg({ path: street, segments: [first!, second!] });
+
+    const plain = buildDayTimelineView(timeline([entry]));
+    const withArea = buildDayTimelineView(timeline([entry]), { areas: [area] });
+
+    const drawn = (view: ReturnType<typeof buildDayTimelineView>) =>
+      view.featureCollection.features.map((feature) =>
+        (feature.geometry.coordinates as [number, number][]).map(([lon]) =>
+          Math.round((lon - HOME.lon) * 1000),
+        ),
+      );
+    expect(drawn(plain)).toEqual([
+      [0, 19],
+      [20, 30],
+    ]);
+    expect(drawn(withArea)).toEqual([
+      [0, 6, 7, 8, 19],
+      [20, 30],
+    ]);
+    // Playback follows every fix, as time along the route matters there.
+    expect(plain.track).toHaveLength(31);
+  });
+
   test('plays back from the day only: a stop holds still, a leg follows its route', () => {
     const view = buildDayTimelineView(
       timeline([stop({ arrivedAt: DAY.from - 6 * HOUR, departedAt: DAY.from + 9 * HOUR }), leg()]),

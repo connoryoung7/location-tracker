@@ -19,6 +19,16 @@ import {
 } from '@/application/build-area-move-view.ts';
 import { readAreaTrips } from '@/application/read-area-trips.ts';
 import {
+  DEFAULT_HISTORY_PAGE_SIZE,
+  HISTORY_POINTS_REVISION,
+  MAX_HISTORY_PAGE_SIZE,
+  decodeHistoryCursor,
+  encodeHistoryCursor,
+  readHistoryPointPage,
+} from '@/application/read-history-points.ts';
+import { DEFAULT_VISIT_DETECTION_OPTIONS } from '@/application/detect-visits.ts';
+import { MAX_FIX_GAP_SECONDS } from '@/application/measure-path.ts';
+import {
   buildAreaListView,
   type AreaCategoryRow,
   type AreaListRow,
@@ -156,6 +166,23 @@ type UserIdParam = { kind: 'missing' } | { kind: 'invalid' } | { kind: 'valid'; 
 /** A whole number of Unix epoch seconds from a query parameter, or `undefined` when it is not one. */
 function parseEpochSeconds(value: unknown): number | undefined {
   return typeof value === 'string' && /^\d{1,12}$/.test(value) ? Number(value) : undefined;
+}
+
+/** An IANA time zone from a query parameter, in its canonical spelling, or `undefined` when it is not one. */
+function parseTimeZone(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value === '') return undefined;
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: value }).resolvedOptions().timeZone;
+  } catch {
+    return undefined;
+  }
+}
+
+/** How many points a page may hold, from a query parameter, or `undefined` when it is out of range. */
+function parsePageSize(value: unknown): number | undefined {
+  if (typeof value !== 'string' || !/^\d{1,4}$/.test(value)) return undefined;
+  const size = Number(value);
+  return size >= 1 && size <= MAX_HISTORY_PAGE_SIZE ? size : undefined;
 }
 
 /**
@@ -571,8 +598,12 @@ function renderPointsFragment(view: LocationPointView): string {
 
   const count =
     view.shown < view.total
-      ? `Showing ${formatCount(view.shown)} of ${formatCount(view.total)} points, spread evenly through the time frame. Pick a shorter time frame to see them all.`
+      ? `Showing ${formatCount(view.shown)} of ${formatCount(view.total)} points: enough to keep the shape of the route, with every gap and every crossing of an area's edge. Pick a shorter time frame to see them all.`
       : `${formatCount(view.total)} ${view.total === 1 ? 'point' : 'points'}.`;
+  const gaps =
+    view.gapCount === 0
+      ? ''
+      : `<p class="points-gaps">${formatCount(view.gapCount)} ${view.gapCount === 1 ? 'gap' : 'gaps'} of over ${MAX_FIX_GAP_SECONDS / 60} minutes with no fixes, where the line breaks.</p>`;
   const span =
     view.firstLabel === view.lastLabel
       ? `At ${escapeHtml(view.firstLabel ?? '')}.`
@@ -580,6 +611,7 @@ function renderPointsFragment(view: LocationPointView): string {
   return `
     <p class="points-count" data-thinned="${view.shown < view.total}">${count}</p>
     <p class="points-span">${span}</p>
+    ${gaps}
     <button type="button" class="points-frame secondary outline" data-bounds="${escapeHtml(JSON.stringify(view.bounds))}">Show all on the map</button>
     ${renderPointsData(view)}
   `;
@@ -1359,6 +1391,60 @@ export function createAppServer(deps: AppDeps) {
     }
   });
 
+  // A page of a user's fixes in `[from, to)`, Unix epoch seconds, with the gaps marked, as JSON.
+  app.get('/history/points', async (req, res) => {
+    const { query } = req;
+    const user = parseUserId(query.userId);
+    const from = parseEpochSeconds(query.from);
+    const to = parseEpochSeconds(query.to);
+    const timeZone = query.tz === undefined ? 'UTC' : parseTimeZone(query.tz);
+    const limit =
+      query.limit === undefined ? DEFAULT_HISTORY_PAGE_SIZE : parsePageSize(query.limit);
+    const isWindow = from !== undefined && to !== undefined && from < to;
+    const cursor =
+      query.cursor === undefined || !isWindow
+        ? undefined
+        : typeof query.cursor === 'string'
+          ? (decodeHistoryCursor(query.cursor, { from, to }) ?? null)
+          : null;
+    if (
+      user.kind !== 'valid' ||
+      !isWindow ||
+      timeZone === undefined ||
+      limit === undefined ||
+      cursor === null
+    ) {
+      res.status(422).json({
+        error: `Choose a user, a from before a to in Unix epoch seconds, a time zone, a limit from 1 to ${MAX_HISTORY_PAGE_SIZE} and a cursor this query returned.`,
+      });
+      return;
+    }
+    try {
+      if (!deps.locations) throw new Error('Location history is unavailable');
+      const page = await readHistoryPointPage(
+        deps.locations,
+        user.userId,
+        { from, to },
+        { ...(cursor ? { cursor } : {}), limit },
+      );
+      res.json({
+        userId: user.userId,
+        from,
+        to,
+        timeZone,
+        units: { time: 'seconds', distance: 'meters' },
+        calculationRevision: HISTORY_POINTS_REVISION,
+        gapThresholdSeconds: MAX_FIX_GAP_SECONDS,
+        maxAccuracyMeters: DEFAULT_VISIT_DETECTION_OPTIONS.maxAccuracyMeters,
+        points: page.points,
+        nextCursor: page.nextCursor ? encodeHistoryCursor(page.nextCursor) : null,
+      });
+    } catch (error) {
+      deps.logger.error('Failed to load history points', error);
+      res.status(503).json({ error: 'Could not load points.' });
+    }
+  });
+
   app.get('/fragments/moves', async (req, res) => {
     const user = parseUserId(req.query.userId);
     if (user.kind === 'missing') {
@@ -1670,8 +1756,11 @@ export function createAppServer(deps: AppDeps) {
 
     try {
       if (!deps.dayTimeline) throw new Error('Day timelines are unavailable');
-      const timeline = await deps.dayTimeline(user.userId, { date, timeZone });
-      res.type('html').send(renderTimelineFragment(buildDayTimelineView(timeline)));
+      const [timeline, areas] = await Promise.all([
+        deps.dayTimeline(user.userId, { date, timeZone }),
+        deps.areaRepo.listAreas(user.userId),
+      ]);
+      res.type('html').send(renderTimelineFragment(buildDayTimelineView(timeline, { areas })));
     } catch (error) {
       deps.logger.error('Failed to build the day timeline', error);
       res
@@ -1706,6 +1795,7 @@ export function createAppServer(deps: AppDeps) {
     const range = resolveTimeFrame(parsed.frame, timeZone, Date.now());
     try {
       if (!deps.locations) throw new Error('Location history is unavailable');
+      const areas = await deps.areaRepo.listAreas(user.userId);
       const locations: LocationPayload[] = [];
       // `listLocations` includes its end; a time frame's end is the next day's first second.
       for await (const location of deps.locations.listLocations(user.userId, {
@@ -1716,7 +1806,9 @@ export function createAppServer(deps: AppDeps) {
       }
       res
         .type('html')
-        .send(renderPointsFragment(buildLocationPointView(user.userId, locations, { timeZone })));
+        .send(
+          renderPointsFragment(buildLocationPointView(user.userId, locations, { timeZone, areas })),
+        );
     } catch (error) {
       deps.logger.error('Failed to load location points', error);
       // No data block, so the map keeps the points it last drew.

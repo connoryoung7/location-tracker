@@ -285,10 +285,16 @@ export function attachMapViews(
       const colors = pointColors(root);
       const accuracy =
         typeof properties.acc === 'number' ? ` (within ${Math.round(properties.acc)} m)` : '';
+      // Short, as the tooltip cuts a long label off: the gap first, as the line
+      // breaks there, and an inaccurate fix says why it sits off the line.
+      const label =
+        typeof properties.gapLabel === 'string'
+          ? `After a ${properties.gapLabel} gap`
+          : `${properties.isReliable === false ? 'Inaccurate' : 'Location'}${accuracy}`;
       return {
         key: `point:${properties.tst}:${properties.isoTime}`,
         color: properties.age >= 0.5 ? colors.new : colors.old,
-        label: `Location${accuracy}`,
+        label,
         isoTime: properties.isoTime,
       };
     },
