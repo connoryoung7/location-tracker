@@ -29,6 +29,7 @@ beforeAll(async () => {
     areaRepo: areas,
     areaCategories: new SqliteAreaCategoryRepository(db),
     areaEvents: locations,
+    tripHistory: locations,
     routeRules: rules,
     users: { listUserIds: async () => ['AB', 'CD'] },
     logger: mockLogger(),

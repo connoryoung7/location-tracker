@@ -35,11 +35,16 @@ behaviour; `just test-integration` runs them against both.
 | `waypoints`             | OwnTracks `waypoint` payloads: regions defined on the device                                                                                                | `handleWaypoint`                                       | Nothing                                                |
 | `addresses`             | Reverse-geocoding results                                                                                                                                   | `handleLocation`                                       | Nothing                                                |
 
-Nothing stores visits, trips or moves; they are worked out when asked for. Visits to areas and time at places
+Nothing stores visits, trips, legs or moves; they are worked out when asked for. Visits to areas and time at places
 (`pairVisits` and `summarizeTimeAtPlaces`, behind the visit dashboard and `/analytics/summary`) pair `area_events`, and
-`VisitRepository` reads them in `[from, to)`. Stops found from fixes alone (`detectVisits`), the day timeline
-(`buildDayTimeline`) and moves between areas (`AreaMoveTracker`) come from `locations` and `area_events` the same way;
-`area.moved` events are published but never stored.
+`VisitRepository` reads them in `[from, to)`. Stops found from fixes alone (`detectVisits`), the day timeline's legs
+between them (`buildDayTimeline`) and moves between areas (`AreaMoveTracker`) come from `locations` and `area_events`
+the same way; `area.moved` events are published but never stored.
+
+Area trips are the only trips (`readAreaTrips`, see [Moves between areas](area-moves.md#trips-and-their-routes)): each
+is a move between areas with the route its fixes show, worked out from all of the user's `area_events` and the
+`locations` on the way. The moves graph, the Trips list, route rules and departure times count the same ones. A trip's
+ends point at the `area.entered` events that began its visits by ID, so they change when `area_events` are recomputed.
 
 ### Redis keys
 

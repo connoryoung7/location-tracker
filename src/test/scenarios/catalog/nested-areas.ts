@@ -73,10 +73,10 @@ export const nestedAreas: Scenario = {
       'N1 Bookshop → Home 12:16–12:45',
     ],
     trips: [
-      'N1 Home → Court 09:31–09:50',
-      'N1 Court → Café 11:11–11:25',
-      'N1 Café → Bookshop 11:40–11:40',
-      'N1 Bookshop → Home 12:16–12:45',
+      'N1 Home → Court 09:31–09:50 complete',
+      'N1 Court → Café 11:11–11:25 complete',
+      'N1 Café → Bookshop 11:40–11:40 complete',
+      'N1 Bookshop → Home 12:16–12:45 complete',
     ],
     visits: [
       'N1 Home 09:00–09:31',

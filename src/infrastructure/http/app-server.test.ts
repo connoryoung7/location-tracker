@@ -1,6 +1,6 @@
 import { test, expect, describe, beforeAll, afterAll, beforeEach, mock } from 'bun:test';
 import { createAppServer, type AppDeps } from '@/infrastructure/http/app-server.ts';
-import type { DayTimeline, TimelineStop, TimelineTrip } from '@/application/build-day-timeline.ts';
+import type { DayTimeline, TimelineStop, TimelineLeg } from '@/application/build-day-timeline.ts';
 import { zonedDayRange } from '@/application/zoned-day.ts';
 import { ConsoleLogger } from '@/infrastructure/logging/console.logger.ts';
 import { PrometheusMetricsCollector } from '@/infrastructure/metrics/prometheus.metrics.ts';
@@ -14,7 +14,7 @@ import { buildArea } from '@/test/factories.ts';
 import type { Server } from 'node:http';
 import type { GeofenceEvent } from '@/domain/events.ts';
 import type { VisitedPlace } from '@/application/infer-visited-places.ts';
-import type { LocationPayload } from '@/domain/types.ts';
+import type { LocationPayload, Trip } from '@/domain/types.ts';
 
 const TEST_PORT = 0; // let OS pick an available port
 
@@ -44,6 +44,12 @@ const listLocations = mock(async function* (
     if (location.tst >= (range.from ?? 0) && location.tst <= (range.to ?? Infinity)) yield location;
   }
 });
+/** The events `areaEvents.listAreaEvents` holds, streamed oldest first with IDs, as the real stores do. */
+async function* streamAreaEvents(userId: string): AsyncIterable<GeofenceEvent & { id: number }> {
+  const events = await areaEvents.listAreaEvents(userId, {});
+  const oldestFirst = [...events].sort((a, b) => a.tst - b.tst);
+  for (const [index, event] of oldestFirst.entries()) yield { ...event, id: index + 1 };
+}
 const dayTimeline = mock(
   async (userId: string, day: { date: string; timeZone: string }): Promise<DayTimeline> =>
     emptyDay(userId, day.date, day.timeZone),
@@ -65,6 +71,7 @@ beforeAll(async () => {
     visitedPlaces,
     dayTimeline,
     locations: { listLocations },
+    tripHistory: { streamAreaEvents, listLocations },
     logger: new ConsoleLogger(),
     metrics: new PrometheusMetricsCollector(),
   };
@@ -490,7 +497,8 @@ describe('GET /fragments/moves', () => {
     const html = await res.text();
 
     expect(res.status).toBe(200);
-    expect(areaEvents.listAreaEvents).toHaveBeenCalledWith('AB', { limit: 5_000 });
+    // Newest events for where the user is now; the trips read them all.
+    expect(areaEvents.listAreaEvents).toHaveBeenCalledWith('AB', { limit: 500 });
     expect(areaRepo.listAreas).toHaveBeenCalledWith('AB');
     expect(html).toContain('2 moves');
     expect(html).toContain('At Work &lt;b&gt; since');
@@ -564,35 +572,84 @@ describe('GET /fragments/moves', () => {
     expect(html).not.toContain('Work <b>');
   });
 
-  test('a past custom range reads events up to its end, but says where the user is now', async () => {
-    const day = (offset: number) =>
-      new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
-    const from = day(-41);
-    const to = day(-39);
-    areaEvents.listAreaEvents.mockImplementation((_userId: string, options: { before?: number }) =>
-      Promise.resolve(
-        options.before === undefined
-          ? HISTORY
-          : HISTORY.filter((event) => event.tst < options.before!),
-      ),
+  /** Fixes a minute apart along the latest Home → Work trip, so its route is seen. */
+  const saveLatestCommute = () => {
+    for (let tst = now - 3_600; tst <= now - 3_000; tst += 60) {
+      const share = (tst - (now - 3_600)) / 600;
+      storedLocations.push({
+        _type: 'location',
+        tid: 'AB',
+        tst,
+        lat: HOME.lat + (WORK.lat - HOME.lat) * share,
+        lon: HOME.lon + (WORK.lon - HOME.lon) * share,
+        acc: 10,
+      });
+    }
+  };
+
+  test("says what each trip's fixes saw, and embeds a seen route to draw when it is picked", async () => {
+    areaEvents.listAreaEvents.mockImplementation(() => Promise.resolve(HISTORY));
+    areaRepo.listAreas.mockResolvedValueOnce([HOME, WORK]);
+    saveLatestCommute();
+
+    const html = await fetch(`${baseUrl}/fragments/moves?userId=AB&range=all&tz=UTC`).then((res) =>
+      res.text(),
+    );
+
+    const details = [
+      ...html.matchAll(/<span class="trip-detail">(.*?)<\/span>\s*<\/button>/gs),
+    ].map(([, detail]) => detail!.replace(/<[^>]+>/g, ''));
+    expect(details).toHaveLength(3);
+    expect(details[0]).toMatch(/· 10 min · 2\.\d km$/);
+    expect(details[1]).toEndWith(
+      '240 h · Estimated · distance unknown · 240 h unseen · no fixes on the way',
+    );
+    expect(details[2]).toEndWith(
+      'Incomplete · distance unknown · 20 min unseen · start not seen · no fixes on the way',
+    );
+    const data = readMovesData(html);
+    expect(data.trips[0].segments).toHaveLength(1);
+    expect(data.trips[0].segments[0]).toHaveLength(11);
+    expect(data.trips[1].segments).toEqual([]);
+    expect(html).toContain('data-trip-index="0"');
+  });
+
+  test('lists a trip still under way first, with no destination or arrow yet', async () => {
+    areaEvents.listAreaEvents.mockImplementation(() =>
+      Promise.resolve([event('area.exited', 'work', now - 600), ...HISTORY]),
     );
     areaRepo.listAreas.mockResolvedValueOnce([HOME, WORK]);
 
+    const html = await fetch(`${baseUrl}/fragments/moves?userId=AB&range=all&tz=UTC`).then((res) =>
+      res.text(),
+    );
+
+    const data = readMovesData(html);
+    expect(data.trips[0]).toMatchObject({
+      fromLabel: 'Work <b>',
+      toLabel: 'Under way',
+      edgeId: '',
+    });
+    expect(data.trips[0].durationLabel).toEndWith('so far');
+    expect(html).toContain('Trips <span class="move-trips-count">4</span>');
+    // Still two edges: the trip under way has none until it arrives.
+    expect(data.rows).toHaveLength(2);
+  });
+
+  test('a past custom range counts the moves that arrived in it, but says where the user is now', async () => {
+    const day = (offset: number) =>
+      new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+    areaEvents.listAreaEvents.mockImplementation(() => Promise.resolve(HISTORY));
+    areaRepo.listAreas.mockResolvedValueOnce([HOME, WORK]);
+
     const html = await fetch(
-      `${baseUrl}/fragments/moves?userId=AB&range=custom&from=${from}&to=${to}&tz=UTC`,
+      `${baseUrl}/fragments/moves?userId=AB&range=custom&from=${day(-41)}&to=${day(-39)}&tz=UTC`,
     ).then((res) => res.text());
 
-    const before =
-      Date.UTC(
-        ...((to.split('-').map(Number) as [number, number, number]).map((part, index) =>
-          index === 1 ? part - 1 : index === 2 ? part + 1 : part,
-        ) as [number, number, number]),
-      ) / 1000;
-    expect(areaEvents.listAreaEvents).toHaveBeenCalledWith('AB', { limit: 5_000, before });
-    expect(areaEvents.listAreaEvents).toHaveBeenCalledWith('AB', { limit: 500 });
     const data = readMovesData(html);
     // Home → Work 40 days ago is in the range; the later moves are not.
     expect(data.rows.map((row: { count: number }) => row.count)).toEqual([1]);
+    expect(data.trips).toHaveLength(1);
     expect(html).toContain('At Work &lt;b&gt; since');
   });
 
@@ -626,6 +683,71 @@ describe('GET /fragments/moves', () => {
   });
 });
 
+describe('GET /trips', () => {
+  const event = (type: GeofenceEvent['_type'], areaId: string, tst: number): GeofenceEvent => ({
+    _type: type,
+    userId: 'AB',
+    areaId,
+    lat: 0,
+    lon: 0,
+    tst,
+  });
+
+  test('returns the trips that set off in the range, as JSON', async () => {
+    areaEvents.listAreaEvents.mockImplementation(() =>
+      Promise.resolve([
+        event('area.entered', 'home', 100),
+        event('area.exited', 'home', 1_000),
+        event('area.entered', 'work', 1_600),
+        event('area.exited', 'work', 5_000),
+        event('area.entered', 'home', 5_600),
+      ]),
+    );
+
+    const res = await fetch(`${baseUrl}/trips?userId=AB&from=0&to=5000`);
+
+    expect(res.status).toBe(200);
+    const { trips } = (await res.json()) as { trips: Trip[] };
+    expect(trips).toEqual([
+      expect.objectContaining({
+        userId: 'AB',
+        origin: { areaId: 'home', entryEventId: 1 },
+        destination: { areaId: 'work', entryEventId: 3 },
+        startedAt: 1_000,
+        endedAt: 1_600,
+        status: 'estimated',
+        distanceMeters: null,
+      }),
+    ]);
+  });
+
+  test('rejects a missing user or a range that is not whole seconds, from before to', async () => {
+    for (const query of [
+      'from=0&to=10',
+      'userId=AB&to=10',
+      'userId=AB&from=0',
+      'userId=AB&from=-1&to=10',
+      'userId=AB&from=1.5&to=10',
+      'userId=AB&from=10&to=10',
+    ]) {
+      const res = await fetch(`${baseUrl}/trips?${query}`);
+      expect(res.status).toBe(422);
+      expect(await res.json()).toEqual({
+        error: 'Choose a user, and a from before a to, in Unix epoch seconds.',
+      });
+    }
+  });
+
+  test('says so when the history cannot be read', async () => {
+    areaRepo.listAreas.mockRejectedValueOnce(new Error('area store down'));
+
+    const res = await fetch(`${baseUrl}/trips?userId=AB&from=0&to=10`);
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'Could not load trips.' });
+  });
+});
+
 describe('GET /fragments/timeline', () => {
   const DAY = zonedDayRange('2026-11-22', 'America/New_York');
   const HOME = { lat: 42.3467, lon: -71.0972 };
@@ -639,14 +761,16 @@ describe('GET /fragments/timeline', () => {
     arrivedAt: DAY.from - 6 * 3600,
     departedAt: DAY.from + 9 * 3600,
   };
-  const toMarket: TimelineTrip = {
-    kind: 'trip',
+  const toMarketPath = [
+    { ...HOME, tst: DAY.from + 9 * 3600 },
+    { ...MARKET, tst: DAY.from + 9 * 3600 + 23 * 60 },
+  ];
+  const toMarket: TimelineLeg = {
+    kind: 'leg',
     startedAt: DAY.from + 9 * 3600,
     endedAt: DAY.from + 9 * 3600 + 23 * 60,
-    path: [
-      { ...HOME, tst: DAY.from + 9 * 3600 },
-      { ...MARKET, tst: DAY.from + 9 * 3600 + 23 * 60 },
-    ],
+    path: toMarketPath,
+    segments: [toMarketPath],
     distanceMeters: 3_240,
     isPathEstimated: false,
     isOngoing: false,
@@ -683,7 +807,7 @@ describe('GET /fragments/timeline', () => {
     expect(html).toContain('<input type="date" name="date" id="timeline-date" required />');
   });
 
-  test("lists the day's stops and trips in the viewer's zone and embeds them for the map", async () => {
+  test("lists the day's stops and legs in the viewer's zone and embeds them for the map", async () => {
     dayTimeline.mockImplementation(async () => timelineDay([home, toMarket, market]));
 
     const res = await fetch(
@@ -698,7 +822,8 @@ describe('GET /fragments/timeline', () => {
     });
     expect(html).toContain('Sunday, November 22, 2026');
     expect(html).toContain('<span class="timeline-time">Until 9:00 AM</span>');
-    expect(html).toContain('<span class="timeline-label">Home → Fresh Market</span>');
+    // Told apart from the moves panel's trips; the map's caption keeps the plain label.
+    expect(html).toContain('<span class="timeline-label">Leg · Home → Fresh Market</span>');
     expect(html).toContain('<span class="timeline-detail">23 min · 3.2 km</span>');
     // Seconds, so a short trip can be played and the last fix reached.
     expect(html).toMatch(/id="timeline-scrubber"[^>]* step="1"/);

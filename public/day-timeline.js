@@ -6,8 +6,7 @@
 
 const SOURCE_ID = 'day-timeline';
 export const TIMELINE_LAYER_IDS = {
-  trips: 'timeline-trips',
-  estimatedTrips: 'timeline-trips-estimated',
+  legs: 'timeline-legs',
   stops: 'timeline-stops',
 };
 /** Matches `--timeline-color` in app.css. */
@@ -35,7 +34,7 @@ export function positionAt(track, tst) {
   const next = track[low + 1];
   if (!next || next[2] === at) return [lon, lat];
   const share = (tst - at) / (next[2] - at);
-  // The short way round in longitude, so a trip over the 180° meridian stays near it.
+  // The short way round in longitude, so a leg over the 180° meridian stays near it.
   let lonDelta = next[0] - lon;
   if (lonDelta > 180) lonDelta -= 360;
   else if (lonDelta < -180) lonDelta += 360;
@@ -47,7 +46,7 @@ export function positionAt(track, tst) {
 
 /**
  * What the user was doing at `tst`, from the timeline rows, e.g. `At Home`. A
- * moment two entries share, a stop's departure and its trip's start, belongs
+ * moment two entries share, a stop's departure and its leg's start, belongs
  * to the one starting then; only the very last moment falls to the one ending.
  */
 export function describeMoment(rows, tst) {
@@ -79,25 +78,12 @@ export function attachDayTimeline(map, { Marker, root = document }) {
   map.on('load', () => {
     map.addSource(SOURCE_ID, { type: 'geojson', data: EMPTY_COLLECTION });
     map.addLayer({
-      id: TIMELINE_LAYER_IDS.trips,
+      id: TIMELINE_LAYER_IDS.legs,
       type: 'line',
       source: SOURCE_ID,
-      filter: ['all', ['==', ['get', 'kind'], 'trip'], ['!', ['get', 'isPathEstimated']]],
+      filter: ['==', ['get', 'kind'], 'leg'],
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: { 'line-color': TIMELINE_COLOR, 'line-width': 4, 'line-opacity': 0.85 },
-    });
-    // No fixes on the way: a straight guess between the stops, so drawn dashed.
-    map.addLayer({
-      id: TIMELINE_LAYER_IDS.estimatedTrips,
-      type: 'line',
-      source: SOURCE_ID,
-      filter: ['all', ['==', ['get', 'kind'], 'trip'], ['get', 'isPathEstimated']],
-      paint: {
-        'line-color': TIMELINE_COLOR,
-        'line-width': 3,
-        'line-opacity': 0.7,
-        'line-dasharray': [2, 2],
-      },
     });
     map.addLayer({
       id: TIMELINE_LAYER_IDS.stops,

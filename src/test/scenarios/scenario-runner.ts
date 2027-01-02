@@ -4,7 +4,7 @@ import { handleAreaMoves } from '@/application/handle-area-moves.ts';
 import { handlePayload, type Deps } from '@/application/handle-payload.ts';
 import { replayAreaHistory } from '@/application/recompute-area-events.ts';
 import { summarizeTimeAtPlaces } from '@/application/summarize-time-at-places.ts';
-import { buildAreaMoveGraph } from '@/application/build-area-move-graph.ts';
+import { readAreaTrips } from '@/application/read-area-trips.ts';
 import { zonedDayRange } from '@/application/zoned-day.ts';
 import type { AreaMovedEvent, DomainEvent } from '@/domain/events.ts';
 import type {
@@ -254,18 +254,19 @@ export class ScenarioRunner {
     for (const tid of deviceOrder) {
       const userId = `${this.tidPrefix}${tid}`;
       const day = { ...zonedDayRange(date, timeZone), timeZone };
-      const graph = await buildAreaMoveGraph(
-        await this.locations.listAreaEvents(userId, { limit: Number.MAX_SAFE_INTEGER }),
+      // As the moves panel reads them: by arrival, with one still under way last.
+      const dayTrips = await readAreaTrips(
+        this.locations,
+        userId,
         await this.areaRepo.listAreas(userId),
-        {
-          since: day.from,
-          until: day.to,
-          fixes: (range) => this.locations.listLocations(userId, range),
-        },
+        { from: day.from, to: day.to, by: 'endedAt' },
       );
-      for (const move of graph.moves) {
+      for (const trip of dayTrips) {
+        const to = trip.destination ? placeName(trip.destination.areaId) : '?';
+        const arrived = trip.endedAt === null ? '' : at(trip.endedAt);
+        const reasons = trip.reasons.length > 0 ? ` (${trip.reasons.join(', ')})` : '';
         trips.push(
-          `${tid} ${placeName(move.fromAreaId)} → ${placeName(move.toAreaId)} ${at(move.leftAt)}–${at(move.arrivedAt)}`,
+          `${tid} ${placeName(trip.origin.areaId)} → ${to} ${at(trip.startedAt)}–${arrived} ${trip.status}${reasons}`,
         );
       }
       for (const visit of (await summarizeTimeAtPlaces(userId, day, this.locations)).visits) {

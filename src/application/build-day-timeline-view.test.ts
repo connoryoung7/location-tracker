@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import type { DayTimeline, TimelineStop, TimelineTrip } from '@/application/build-day-timeline.ts';
+import type { DayTimeline, TimelineStop, TimelineLeg } from '@/application/build-day-timeline.ts';
 import { buildDayTimelineView, formatDistance } from '@/application/build-day-timeline-view.ts';
 import { zonedDayRange } from '@/application/zoned-day.ts';
 
@@ -25,10 +25,11 @@ function stop(overrides: Partial<TimelineStop> = {}): TimelineStop {
   };
 }
 
-function trip(overrides: Partial<TimelineTrip> = {}): TimelineTrip {
+/** A leg from Home to the market; its one segment follows `path`, or it has none when estimated. */
+function leg(overrides: Partial<TimelineLeg> = {}): TimelineLeg {
   const startedAt = DAY.from + 9 * HOUR;
-  return {
-    kind: 'trip',
+  const built: Omit<TimelineLeg, 'segments'> = {
+    kind: 'leg',
     startedAt,
     endedAt: startedAt + 23 * 60,
     path: [
@@ -44,6 +45,7 @@ function trip(overrides: Partial<TimelineTrip> = {}): TimelineTrip {
     toLabel: 'Fresh Market',
     ...overrides,
   };
+  return { ...built, segments: overrides.segments ?? (built.isPathEstimated ? [] : [built.path]) };
 }
 
 function timeline(entries: DayTimeline['entries']): DayTimeline {
@@ -51,11 +53,11 @@ function timeline(entries: DayTimeline['entries']): DayTimeline {
 }
 
 describe('buildDayTimelineView', () => {
-  test('lists stops and trips with times in the time zone, durations and distances', () => {
+  test('lists stops and legs with times in the time zone, durations and distances', () => {
     const view = buildDayTimelineView(
       timeline([
         stop(),
-        trip(),
+        leg(),
         stop({
           label: 'Fresh Market',
           category: 'Grocery store',
@@ -86,7 +88,7 @@ describe('buildDayTimelineView', () => {
       },
       {
         entryId: 'entry-2',
-        kind: 'trip',
+        kind: 'leg',
         label: 'Home → Fresh Market',
         timeLabel: '9:00 AM – 9:23 AM',
         detail: '23 min · 3.2 km',
@@ -123,25 +125,25 @@ describe('buildDayTimelineView', () => {
     ).toBe('All day');
   });
 
-  test('labels trips that start or end mid-journey, and estimated or ongoing ones', () => {
+  test('labels legs that start or end mid-journey, and estimated or ongoing ones', () => {
     const view = buildDayTimelineView(
       timeline([
-        trip({ fromLabel: undefined, isPathEstimated: true, distanceMeters: 650 }),
-        trip({ toLabel: undefined, isOngoing: true }),
-        trip({ fromLabel: undefined, toLabel: undefined }),
+        leg({ fromLabel: undefined, isPathEstimated: true, distanceMeters: null }),
+        leg({ toLabel: undefined, isOngoing: true }),
+        leg({ fromLabel: undefined, toLabel: undefined }),
       ]),
     );
 
     expect(view.rows.map((row) => [row.label, row.detail])).toEqual([
-      ['To Fresh Market', '23 min · about 650 m'],
+      ['To Fresh Market', '23 min · distance unknown'],
       ['From Home', '23 min · 3.2 km · no stop yet'],
       ['On the move', '23 min · 3.2 km'],
     ]);
     expect(view.rows[0]!.isPathEstimated).toBe(true);
   });
 
-  test('draws stops as points and trips as lines, framed together', () => {
-    const view = buildDayTimelineView(timeline([stop(), trip({ isPathEstimated: true })]));
+  test('draws stops as points and legs as lines, framed together', () => {
+    const view = buildDayTimelineView(timeline([stop(), leg()]));
 
     expect(view.featureCollection.features).toEqual([
       {
@@ -159,16 +161,16 @@ describe('buildDayTimelineView', () => {
             [MARKET.lon, MARKET.lat],
           ],
         },
-        properties: { entryId: 'entry-2', kind: 'trip', isPathEstimated: true },
+        properties: { entryId: 'entry-2', kind: 'leg', isPathEstimated: false },
       },
     ]);
     expect(view.bounds).toEqual([HOME.lon, HOME.lat, MARKET.lon, MARKET.lat]);
     expect(view.rows[1]!.bounds).toEqual([HOME.lon, HOME.lat, MARKET.lon, MARKET.lat]);
   });
 
-  test('plays back from the day only: a stop holds still, a trip follows its route', () => {
+  test('plays back from the day only: a stop holds still, a leg follows its route', () => {
     const view = buildDayTimelineView(
-      timeline([stop({ arrivedAt: DAY.from - 6 * HOUR, departedAt: DAY.from + 9 * HOUR }), trip()]),
+      timeline([stop({ arrivedAt: DAY.from - 6 * HOUR, departedAt: DAY.from + 9 * HOUR }), leg()]),
     );
 
     expect(view.track).toEqual([
@@ -182,7 +184,7 @@ describe('buildDayTimelineView', () => {
 
   test('a route crossing midnight gives playback a position from the very start and end', () => {
     const crossing = (from: number, to: number) =>
-      trip({
+      leg({
         startedAt: from,
         endedAt: to,
         path: [
@@ -205,7 +207,7 @@ describe('buildDayTimelineView', () => {
   test('a route crossing midnight over the 180° meridian is placed on it, not across the world', () => {
     const view = buildDayTimelineView(
       timeline([
-        trip({
+        leg({
           startedAt: DAY.from - 600,
           endedAt: DAY.from + 600,
           path: [
@@ -220,10 +222,10 @@ describe('buildDayTimelineView', () => {
     expect(Math.abs(view.track[0]![0])).toBeCloseTo(180, 6);
   });
 
-  test('credits OpenStreetMap for a trip naming a looked-up stop outside the day', () => {
+  test('credits OpenStreetMap for a leg naming a looked-up stop outside the day', () => {
     const view = buildDayTimelineView(
       timeline([
-        trip({ isFromOpenStreetMap: true, startedAt: DAY.from - 600 }),
+        leg({ isFromOpenStreetMap: true, startedAt: DAY.from - 600 }),
         stop({ ...MARKET, label: 'Home' }),
       ]),
     );

@@ -191,9 +191,9 @@ function compareIds(a: string, b: string): number {
  * share its `tst`; the repository returns them newest first, so this sorts
  * rather than trusting the order.
  */
-export function groupEventsByFix(events: GeofenceEvent[]): GeofenceEvent[][] {
+export function groupEventsByFix<Event extends GeofenceEvent>(events: Event[]): Event[][] {
   const sorted = [...events].sort((a, b) => a.tst - b.tst);
-  const fixes: GeofenceEvent[][] = [];
+  const fixes: Event[][] = [];
   for (const event of sorted) {
     const current = fixes.at(-1);
     if (current?.[0]?.tst === event.tst) current.push(event);

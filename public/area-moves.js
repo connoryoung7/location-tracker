@@ -11,6 +11,9 @@ export const MOVES_LINE_LAYER_ID = 'moves-lines';
 export const MOVES_ARROW_LAYER_ID = 'moves-arrows';
 /** An invisible, wider copy of the lines, so a thin line is still easy to click. */
 export const MOVES_HIT_LAYER_ID = 'moves-hit';
+const ROUTE_SOURCE_ID = 'area-trip-route';
+/** The route a picked trip's fixes show, over the arrows, in runs that join up. */
+export const TRIP_ROUTE_LAYER_ID = 'trip-route';
 export const ARROW_IMAGE_ID = 'move-arrow';
 const EMPTY_COLLECTION = { type: 'FeatureCollection', features: [] };
 /** Used if the stylesheet has no `--move-color`. */
@@ -90,6 +93,8 @@ export function attachAreaMoves(
   /** Latest view from the server, held until the style finishes loading. */
   let pendingView = null;
   let isLoaded = false;
+  /** Whose trip the drawn route is, so another user's view clears it. */
+  let routeUserId = null;
   const list = root.getElementById('moves');
 
   function addArrowImage() {
@@ -147,6 +152,17 @@ export function attachAreaMoves(
       },
       before,
     );
+    map.addSource(ROUTE_SOURCE_ID, { type: 'geojson', data: EMPTY_COLLECTION });
+    map.addLayer(
+      {
+        id: TRIP_ROUTE_LAYER_ID,
+        type: 'line',
+        source: ROUTE_SOURCE_ID,
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': color, 'line-width': 4, 'line-opacity': 0.9 },
+      },
+      before,
+    );
     isLoaded = true;
     show(pendingView);
   });
@@ -161,6 +177,7 @@ export function attachAreaMoves(
     for (const [layerId, property] of [
       [MOVES_LINE_LAYER_ID, 'line-color'],
       [MOVES_ARROW_LAYER_ID, 'icon-color'],
+      [TRIP_ROUTE_LAYER_ID, 'line-color'],
     ]) {
       if (map.getLayer(layerId)) map.setPaintProperty(layerId, property, color);
     }
@@ -181,6 +198,18 @@ export function attachAreaMoves(
       : EMPTY_COLLECTION;
     // Optional: the source is briefly missing if a basemap switch has to rebuild the style.
     map.getSource(SOURCE_ID)?.setData(data);
+    if (view?.userId !== routeUserId) showRoute(null);
+  }
+
+  /** Draws `trip`'s route, or clears it when there is none. */
+  function showRoute(trip, userId = null) {
+    routeUserId = trip ? userId : null;
+    const features = (trip?.segments ?? []).map((coordinates) => ({
+      type: 'Feature',
+      geometry: { type: 'LineString', coordinates },
+      properties: {},
+    }));
+    map.getSource(ROUTE_SOURCE_ID)?.setData({ type: 'FeatureCollection', features });
   }
 
   /** The popup for one edge: where from and to, how often, how long, and when last. */
@@ -225,6 +254,14 @@ export function attachAreaMoves(
     const button = event.target.closest('.move-locate, .trip-locate');
     if (!button) return;
 
+    // A trip whose fixes were seen: draw its route and frame that, not the arrow.
+    const trip = pendingView?.trips?.[button.dataset.tripIndex];
+    if (trip?.segments?.length && isLoaded) {
+      showRoute(trip, pendingView.userId);
+      map.fitBounds(boundsOf(trip.segments.flat()), { padding: 80, maxZoom: 16 });
+      return;
+    }
+    showRoute(null);
     const row = rowFor(button.dataset.edgeId);
     if (!row) return;
     map.fitBounds(row.bounds, { padding: 80, maxZoom: 16 });
@@ -250,4 +287,16 @@ export function attachAreaMoves(
       show(null);
     },
   };
+}
+
+/** `[west, south, east, north]` around `[lon, lat]` positions. */
+function boundsOf(positions) {
+  const bounds = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const [lon, lat] of positions) {
+    bounds[0] = Math.min(bounds[0], lon);
+    bounds[1] = Math.min(bounds[1], lat);
+    bounds[2] = Math.max(bounds[2], lon);
+    bounds[3] = Math.max(bounds[3], lat);
+  }
+  return bounds;
 }

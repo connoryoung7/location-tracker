@@ -58,9 +58,9 @@ export const twoDevices: Scenario = {
       'P1 Café → Home A 11:01–11:20',
     ],
     trips: [
-      'P1 Home A → Café 09:41–10:00',
-      'P1 Café → Home A 11:01–11:20',
-      'P2 Home B → Home B 09:46–11:15',
+      'P1 Home A → Café 09:41–10:00 complete',
+      'P1 Café → Home A 11:01–11:20 complete',
+      'P2 Home B → Home B 09:46–11:15 complete',
     ],
     visits: [
       'P1 Home A 09:00–09:41',

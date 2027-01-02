@@ -50,7 +50,7 @@ export const roundTrips: Scenario = {
       'W1 entered Home 11:04',
     ],
     moves: ['W1 Home → Home 08:31–08:50', 'W1 Home → Home 10:01–10:04'],
-    trips: ['W1 Home → Home 08:31–08:50', 'W1 Home → Home 10:01–10:04'],
+    trips: ['W1 Home → Home 08:31–08:50 complete', 'W1 Home → Home 10:01–10:04 complete'],
     visits: [
       'W1 Home 08:00–08:31',
       'W1 Home 08:50–10:01',

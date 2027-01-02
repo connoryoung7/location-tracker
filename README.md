@@ -112,10 +112,11 @@ that meets the target using the median duration, or the 90th percentile with at 
 window qualifies when its predicted arrival falls on the requested weekday. Times are typical weekly wall-clock
 times. A specific clock-change date may have a missing or repeated hour.
 
-The current store has area events and GPS fixes. The command pairs confirmed area departures and arrivals and
-requires reliable fixes at both endpoints and at least one intervening timestamp. It uses the visit detector's
-200 m accuracy cutoff and excludes gaps over five minutes and jumps faster than 100 m/s. Travel modes are pooled
-until mode-labelled trips are available. Sparse history produces a reason and a null recommendation.
+The command uses the route's `complete` [area trips](docs/area-moves.md#trips-and-their-routes): reliable fixes,
+at the visit detector's 200 m accuracy cutoff, from leaving to arriving, with no gap over five minutes and no jump
+faster than 100 m/s. `--from` must be an area the user was still in when they set off, and `--to` any area of the stay
+they arrived in, so nested areas count as they do for route rules. Travel modes are pooled until mode-labelled trips
+are available. Sparse history produces a reason and a null recommendation.
 
 Evaluation freezes the same duration predictions at local midnight on the holdout date. Training trips must
 have arrived before the cutoff. Later departures are scored against their actual elapsed time. The report gives

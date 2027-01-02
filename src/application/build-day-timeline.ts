@@ -4,7 +4,7 @@ import {
   type VisitDetectionOptions,
 } from '@/application/detect-visits.ts';
 import { inferVisitedPlaces, type VisitedPlace } from '@/application/infer-visited-places.ts';
-import { distanceMeters } from '@/application/replay-geofence.ts';
+import { measurePath } from '@/application/measure-path.ts';
 import { zonedDayRange } from '@/application/zoned-day.ts';
 import type {
   AreaRepository,
@@ -12,7 +12,7 @@ import type {
   Logger,
   PlaceFinder,
 } from '@/domain/ports.ts';
-import type { LocationPayload, Trip, Visit } from '@/domain/types.ts';
+import type { LocationPayload, Leg, Visit } from '@/domain/types.ts';
 
 /**
  * How long before the day locations are read from, so a stay that began the
@@ -20,7 +20,7 @@ import type { LocationPayload, Trip, Visit } from '@/domain/types.ts';
  * midnight.
  */
 const LEAD_IN_SECONDS = 12 * 3600;
-/** How long past the day, so its last stop or trip can see how it ended. */
+/** How long past the day, so its last stop or leg can see how it ended. */
 const LEAD_OUT_SECONDS = 2 * 3600;
 
 /** Somewhere the user stopped. Times are not clipped to the day; the view does that. */
@@ -38,20 +38,20 @@ export type TimelineStop = {
 };
 
 /** A stretch of travel, with where it set off from and went to when known. */
-export type TimelineTrip = Trip & {
-  kind: 'trip';
+export type TimelineLeg = Leg & {
+  kind: 'leg';
   /**
-   * Whether a name in the trip's label came from OpenStreetMap. Kept on the
-   * trip itself, since the stop it names may lie outside the day and be left out.
+   * Whether a name in the leg's label came from OpenStreetMap. Kept on the
+   * leg itself, since the stop it names may lie outside the day and be left out.
    */
   isFromOpenStreetMap: boolean;
-  /** Absent when the trip was already under way when the history starts. */
+  /** Absent when the leg was already under way when the history starts. */
   fromLabel?: string;
   /** Absent when the user had not stopped again by the last fix. */
   toLabel?: string;
 };
 
-export type TimelineEntry = TimelineStop | TimelineTrip;
+export type TimelineEntry = TimelineStop | TimelineLeg;
 
 export type DayTimeline = {
   userId: string;
@@ -60,7 +60,7 @@ export type DayTimeline = {
   timeZone: string;
   /** The day itself, as Unix epoch seconds; `to` is exclusive. */
   day: { from: number; to: number };
-  /** Every stop and trip that overlaps the day, oldest first. The first and last may run past it. */
+  /** Every stop and leg that overlaps the day, oldest first. The first and last may run past it. */
   entries: TimelineEntry[];
 };
 
@@ -75,11 +75,11 @@ export type DayTimelineDeps = {
 
 /**
  * Works out one of a user's days: the stops they made, named as in the places
- * panel, and the trips between them, each with its route, distance and time.
+ * panel, and the legs between them, each with its route, distance and time.
  *
  * Stops come from `inferVisitedPlaces`, so they are found and named exactly as
  * the places panel finds and names them, and places inside the user's areas
- * are never looked up online. A trip is the movement from one stop's
+ * are never looked up online. A leg is the movement from one stop's
  * departure to the next stop's arrival.
  */
 export async function buildDayTimeline(
@@ -95,7 +95,7 @@ export async function buildDayTimeline(
   }
 
   // One day is at most a few thousand fixes, so they are held in memory: read
-  // once, then used both to find stops and to trace the trips between them.
+  // once, then used both to find stops and to trace the legs between them.
   const fixes: LocationPayload[] = [];
   for await (const fix of deps.repo.listLocations(userId, {
     from: day.from - LEAD_IN_SECONDS,
@@ -130,7 +130,7 @@ export async function buildDayTimeline(
     date,
     timeZone,
     day,
-    entries: withTrips(stops, usable).filter((entry) => overlaps(entry, day)),
+    entries: withLegs(stops, usable).filter((entry) => overlaps(entry, day)),
   };
 }
 
@@ -149,10 +149,16 @@ function toStop(visit: Visit, place: VisitedPlace): TimelineStop {
   };
 }
 
-type PathPoint = Trip['path'][number];
+type PathPoint = Leg['path'][number];
 
-/** Interleaves the trips between `stops`, traced through `fixes` (both oldest first). */
-function withTrips(stops: TimelineStop[], fixes: LocationPayload[]): TimelineEntry[] {
+/** Interleaves the legs between `stops`, traced through `fixes` (both oldest first). */
+function withLegs(stops: TimelineStop[], fixes: LocationPayload[]): TimelineEntry[] {
+  const makeLeg = (path: PathPoint[], options: Parameters<typeof toLeg>[1]) =>
+    toLeg(
+      path,
+      options,
+      fixes.filter((f) => f.tst >= path[0]!.tst && f.tst <= path.at(-1)!.tst),
+    );
   const pointsBetween = (after: number, before: number): PathPoint[] =>
     fixes
       .filter((fix) => fix.tst > after && fix.tst < before)
@@ -161,7 +167,7 @@ function withTrips(stops: TimelineStop[], fixes: LocationPayload[]): TimelineEnt
   if (stops.length === 0) {
     // Moving, or too sparse to stop, the whole time.
     const points = pointsBetween(-Infinity, Infinity);
-    return points.length >= 2 ? [toTrip(points, { isOngoing: true })] : [];
+    return points.length >= 2 ? [makeLeg(points, { isOngoing: true })] : [];
   }
 
   const entries: TimelineEntry[] = [];
@@ -169,7 +175,7 @@ function withTrips(stops: TimelineStop[], fixes: LocationPayload[]): TimelineEnt
   const lead = pointsBetween(-Infinity, first.arrivedAt);
   if (lead.length > 0) {
     // Already under way when the history starts.
-    entries.push(toTrip([...lead, at(first, first.arrivedAt)], { to: first }));
+    entries.push(makeLeg([...lead, at(first, first.arrivedAt)], { to: first }));
   }
 
   stops.forEach((stop, index) => {
@@ -178,7 +184,7 @@ function withTrips(stops: TimelineStop[], fixes: LocationPayload[]): TimelineEnt
     const between = pointsBetween(stop.departedAt, next ? next.arrivedAt : Infinity);
     if (next) {
       entries.push(
-        toTrip([at(stop, stop.departedAt), ...between, at(next, next.arrivedAt)], {
+        makeLeg([at(stop, stop.departedAt), ...between, at(next, next.arrivedAt)], {
           from: stop,
           to: next,
           isPathEstimated: between.length === 0,
@@ -186,7 +192,7 @@ function withTrips(stops: TimelineStop[], fixes: LocationPayload[]): TimelineEnt
       );
     } else if (between.length > 0) {
       entries.push(
-        toTrip([at(stop, stop.departedAt), ...between], { from: stop, isOngoing: true }),
+        makeLeg([at(stop, stop.departedAt), ...between], { from: stop, isOngoing: true }),
       );
     }
   });
@@ -197,7 +203,7 @@ function at(stop: TimelineStop, tst: number): PathPoint {
   return { lat: stop.lat, lon: stop.lon, tst };
 }
 
-function toTrip(
+function toLeg(
   path: PathPoint[],
   {
     from,
@@ -205,17 +211,20 @@ function toTrip(
     isPathEstimated = false,
     isOngoing = false,
   }: { from?: TimelineStop; to?: TimelineStop; isPathEstimated?: boolean; isOngoing?: boolean },
-): TimelineTrip {
-  let distance = 0;
-  for (let index = 1; index < path.length; index += 1) {
-    distance += distanceMeters(path[index - 1]!, path[index]!.lat, path[index]!.lon);
-  }
+  observations: LocationPayload[],
+): TimelineLeg {
+  const measured = measurePath(observations);
+  const distanceMeters =
+    isPathEstimated || observations.length < 2 || measured.segments.length !== 1
+      ? null
+      : measured.meters;
   return {
-    kind: 'trip',
+    kind: 'leg',
     startedAt: path[0]!.tst,
     endedAt: path.at(-1)!.tst,
     path,
-    distanceMeters: distance,
+    distanceMeters,
+    segments: isPathEstimated ? [] : measured.segments,
     isPathEstimated,
     isOngoing,
     isFromOpenStreetMap: Boolean(from?.isFromOpenStreetMap || to?.isFromOpenStreetMap),

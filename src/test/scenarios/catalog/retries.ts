@@ -44,7 +44,7 @@ export const retries: Scenario = {
       'T1 entered Home 10:10',
     ],
     moves: ['T1 Home → Shop 09:31–09:40', 'T1 Shop → Home 10:01–10:10'],
-    trips: ['T1 Home → Shop 09:31–09:40', 'T1 Shop → Home 10:01–10:10'],
+    trips: ['T1 Home → Shop 09:31–09:40 complete', 'T1 Shop → Home 10:01–10:10 complete'],
     visits: ['T1 Home 09:00–09:31', 'T1 Shop 09:40–10:01', 'T1 Home 10:10– open'],
     // 30 + 10 + 20 + 10 + 20 observed; each stored once.
     storedFixes: { T1: 90 },

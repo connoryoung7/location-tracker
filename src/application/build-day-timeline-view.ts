@@ -1,4 +1,4 @@
-import type { DayTimeline, TimelineEntry, TimelineTrip } from '@/application/build-day-timeline.ts';
+import type { DayTimeline, TimelineEntry, TimelineLeg } from '@/application/build-day-timeline.ts';
 import { formatDuration } from '@/application/build-visited-place-view.ts';
 
 const LOCALE = 'en-US';
@@ -10,8 +10,8 @@ type Position = [number, number];
 export type TimelineRow = {
   /** Stable within one view; ties a list row to its map feature. */
   entryId: string;
-  kind: 'stop' | 'trip';
-  /** A stop's place, or a trip's `From → To`. */
+  kind: 'stop' | 'leg';
+  /** A stop's place, or a leg's `From → To`. */
   label: string;
   /** e.g. `Grocery store · 1h 10m`, or `23 min · 3.2 km`. */
   detail: string;
@@ -20,7 +20,7 @@ export type TimelineRow = {
   /** The part of the entry within the day, as Unix epoch seconds. */
   startsAt: number;
   endsAt: number;
-  /** Trips only: drawn dashed when no fixes were reported on the way. */
+  /** Legs only: the route between the stops is unknown. */
   isPathEstimated: boolean;
   /** `[west, south, east, north]` to frame the entry on the map. */
   bounds: Bounds;
@@ -31,7 +31,7 @@ export type TimelineFeature = {
   geometry:
     | { type: 'LineString'; coordinates: Position[] }
     | { type: 'Point'; coordinates: Position };
-  properties: { entryId: string; kind: 'stop' | 'trip'; isPathEstimated: boolean };
+  properties: { entryId: string; kind: 'stop' | 'leg'; isPathEstimated: boolean };
 };
 
 export type DayTimelineView = {
@@ -87,11 +87,12 @@ export function buildDayTimelineView(timeline: DayTimeline): DayTimelineView {
       };
     }
 
-    const distance = `${entry.isPathEstimated ? 'about ' : ''}${formatDistance(entry.distanceMeters)}`;
+    const distance =
+      entry.distanceMeters === null ? 'distance unknown' : formatDistance(entry.distanceMeters);
     return {
       entryId,
-      kind: 'trip',
-      label: tripLabel(entry),
+      kind: 'leg',
+      label: legLabel(entry),
       detail: [
         formatDuration(entry.endedAt - entry.startedAt),
         distance,
@@ -107,23 +108,24 @@ export function buildDayTimelineView(timeline: DayTimeline): DayTimelineView {
     };
   });
 
-  const features = timeline.entries.map(
-    (entry, index): TimelineFeature => ({
-      type: 'Feature',
-      geometry:
-        entry.kind === 'stop'
-          ? { type: 'Point', coordinates: [entry.lon, entry.lat] }
-          : {
-              type: 'LineString',
-              coordinates: entry.path.map((point): Position => [point.lon, point.lat]),
-            },
-      properties: {
-        entryId: rows[index]!.entryId,
-        kind: entry.kind,
-        isPathEstimated: entry.kind === 'trip' && entry.isPathEstimated,
-      },
-    }),
-  );
+  const features = timeline.entries.flatMap((entry, index): TimelineFeature[] => {
+    const properties = { entryId: rows[index]!.entryId, kind: entry.kind, isPathEstimated: false };
+    if (entry.kind === 'stop')
+      return [
+        {
+          type: 'Feature',
+          properties,
+          geometry: { type: 'Point', coordinates: [entry.lon, entry.lat] },
+        },
+      ];
+    return entry.segments
+      .filter((segment) => segment.length >= 2)
+      .map((segment) => ({
+        type: 'Feature',
+        properties,
+        geometry: { type: 'LineString', coordinates: segment.map((p) => [p.lon, p.lat]) },
+      }));
+  });
 
   return {
     userId: timeline.userId,
@@ -134,15 +136,15 @@ export function buildDayTimelineView(timeline: DayTimeline): DayTimelineView {
     featureCollection: { type: 'FeatureCollection', features },
     bounds: boundsOf(features.flatMap(positionsOf)),
     track: trackOf(timeline.entries, day),
-    // A trip's label can name a stop from outside the day, so trips count too.
+    // A leg's label can name a stop from outside the day, so legs count too.
     usesOpenStreetMap: timeline.entries.some((entry) => entry.isFromOpenStreetMap),
   };
 }
 
-function tripLabel(trip: Extract<TimelineEntry, { kind: 'trip' }>): string {
-  if (trip.fromLabel && trip.toLabel) return `${trip.fromLabel} → ${trip.toLabel}`;
-  if (trip.fromLabel) return `From ${trip.fromLabel}`;
-  if (trip.toLabel) return `To ${trip.toLabel}`;
+function legLabel(leg: Extract<TimelineEntry, { kind: 'leg' }>): string {
+  if (leg.fromLabel && leg.toLabel) return `${leg.fromLabel} → ${leg.toLabel}`;
+  if (leg.fromLabel) return `From ${leg.fromLabel}`;
+  if (leg.toLabel) return `To ${leg.toLabel}`;
   return 'On the move';
 }
 
@@ -167,7 +169,7 @@ function formatDayLabel(dateKey: string): string {
 
 /**
  * Where the user was through the day, oldest first: a stop holds still from
- * arrival to departure, and a trip follows its route. Only the day is kept, so
+ * arrival to departure, and a leg follows its route. Only the day is kept, so
  * playback runs from midnight to midnight; a route crossing either end gets a
  * point where it crosses, so playback has a position right from midnight.
  */
@@ -181,16 +183,14 @@ function trackOf(
           [entry.lon, entry.lat, Math.max(entry.arrivedAt, day.from)],
           [entry.lon, entry.lat, Math.min(entry.departedAt, day.to)],
         ]
-      : clipPath(entry.path, day.from, day.to).map((point): [number, number, number] => [
-          point.lon,
-          point.lat,
-          point.tst,
-        ]),
+      : entry.segments
+          .flatMap((segment) => clipPath(segment, day.from, day.to))
+          .map((point): [number, number, number] => [point.lon, point.lat, point.tst]),
   );
   return points.sort((a, b) => a[2] - b[2]);
 }
 
-type PathPoint = TimelineTrip['path'][number];
+type PathPoint = TimelineLeg['path'][number];
 
 /** The part of `path` from `from` to `to`, with a point added wherever it crosses either. */
 function clipPath(path: PathPoint[], from: number, to: number): PathPoint[] {
@@ -211,7 +211,7 @@ function clipPath(path: PathPoint[], from: number, to: number): PathPoint[] {
 
 /**
  * Where a straight line from `a` to `b` is at `tst`, taking the short way
- * round in longitude, so a trip over the 180° meridian stays near it.
+ * round in longitude, so a leg over the 180° meridian stays near it.
  */
 function pointAt(a: PathPoint, b: PathPoint, tst: number): PathPoint {
   const share = (tst - a.tst) / (b.tst - a.tst);

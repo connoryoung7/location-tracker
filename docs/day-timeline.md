@@ -1,9 +1,9 @@
 # Day Timeline
 
 The **Day timeline** panel in the map UI shows one of a user's days: where they
-stopped, the trips between those stops, and each trip's route on the map. Pick a
+stopped, the legs between those stops, and each leg's route on the map. Pick a
 day (today by default) and choose **Show day**. Click a row to frame that stop or
-trip on the map, or drag **Play back the day** to move a marker through the day,
+leg on the map, or drag **Play back the day** to move a marker through the day,
 second by second.
 
 It answers the design questions in issue #26. Like Places visited, it runs only
@@ -18,7 +18,7 @@ listLocations(user, day − 12 h … day + 2 h)
 inferVisitedPlaces     stops (5+ min within 100 m), named    src/application/infer-visited-places.ts
         │
         ▼
-buildDayTimeline       stops in time order, trips between    src/application/build-day-timeline.ts
+buildDayTimeline       stops in time order, legs between    src/application/build-day-timeline.ts
         │
         ▼
 buildDayTimelineView   rows, map features, playback track    src/application/build-day-timeline-view.ts
@@ -34,18 +34,23 @@ from somewhere else. Stops are named the same way too: after the user's own area
 (never looked up online), else the nearest named OpenStreetMap place, else
 "Unknown place".
 
-### Trips
+### Legs
 
-A trip is the movement from one stop's departure to the next stop's arrival.
+A leg is the movement from one stop's departure to the next stop's arrival, and
+reads _Leg · Home → Fresh Market_. It is not a trip: [trips](area-moves.md#trips-and-their-routes)
+run between the user's areas, and one can split into several legs at the places the
+user stopped on the way.
 
-- **Route:** the first stop's centre, every fix on the way (with the same 200 m
-  accuracy cut-off), then the next stop's centre.
-- **Distance:** measured along that route. **Duration:** arrival less departure.
-- **No fixes on the way** (the phone was quiet): the route is a straight line
-  between the stops, drawn dashed, and the distance reads "about".
-- **Still moving at the last fix:** the trip ends at that fix and reads "no stop
+- **Route:** the fixes on the way, in segments, traced as for a trip
+  (`measurePath`): fixes less accurate than 200 m are left out, and two more than
+  5 minutes apart, or further apart than 360 km/h could cover, are not joined.
+- **Distance:** measured along the route when it is one unbroken segment. When the
+  fixes break off, or there are none (the phone was quiet), it reads "distance
+  unknown" and the map draws no line: never a straight-line guess between stops.
+- **Duration:** arrival less departure.
+- **Still moving at the last fix:** the leg ends at that fix and reads "no stop
   yet".
-- **Already moving when the history starts:** the trip starts at the first fix.
+- **Already moving when the history starts:** the leg starts at the first fix.
 
 ### Days
 
@@ -57,7 +62,7 @@ the day before (Casey in 2010), 00:00 happens twice and the day starts at the
 first. A date a zone skipped altogether (Samoa's 2011-12-30) is an empty day. Locations are read from 12 hours
 before the day to 2 hours after it, so a stay that began the evening before (home
 overnight) is found whole, and the day's last stop can see when it ended. Stops
-are clipped to the day ("Until 7:42 AM", "From 10:00 PM", "All day"); a trip
+are clipped to the day ("Until 7:42 AM", "From 10:00 PM", "All day"); a leg
 that crosses midnight is shown whole on both days, and playback places it where
 it was at midnight, so the slider has a position from the day's first second.
 
@@ -65,8 +70,8 @@ it was at midnight, so the slider has a position from the day's first second.
 
 Nothing is persisted and there is no schema change: each run works the day out
 from the stored locations. One day is at most a few thousand fixes, read once and
-held in memory. A `trips` table built as locations arrive is the follow-up if
-browsing many days, or listing trips across days, ever needs to be fast.
+held in memory. A `legs` table built as locations arrive is the follow-up if
+browsing many days, or listing legs across days, ever needs to be fast.
 
 ## Route
 
@@ -90,10 +95,10 @@ panel credits it whenever a looked-up name is shown.
 
 - Phone switched off at one spot and on again elsewhere: the gap counts as time
   at the first spot, as in Visited places.
-- Playback moves in straight lines between fixes, so a sparse trip cuts corners.
+- Playback moves in straight lines between fixes, so a sparse leg cuts corners.
   It takes the short way over the 180° meridian, but the route line drawn on the
   map does not yet, and would cross the whole map there.
 - Routes are drawn from every fix, unsimplified. Fine for a day; a longer range
   would want simplification first.
-- Trips are not linked to areas, so editing an area changes a stop's name the
+- Legs are not linked to areas, so editing an area changes a stop's name the
   next time the day is shown, but nothing is stored to update.

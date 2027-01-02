@@ -8,6 +8,7 @@ import {
   MOVES_ARROW_LAYER_ID,
   MOVES_HIT_LAYER_ID,
   MOVES_LINE_LAYER_ID,
+  TRIP_ROUTE_LAYER_ID,
 } from '@/../public/area-moves.js';
 
 type Handler = (event?: unknown) => void;
@@ -52,11 +53,17 @@ type FeatureCollection = typeof VIEW.featureCollection;
 
 function fakeMap({ layers = ['events-points'] } = {}) {
   const handlers: Record<string, Handler[]> = {};
-  const source = { setData: mock((_data: FeatureCollection) => {}) };
+  const sources: Record<string, { setData: ReturnType<typeof mock> }> = {};
+  const sourceFor = (id: string) =>
+    (sources[id] ??= { setData: mock((_data: FeatureCollection) => {}) });
+  /** The arrows' source. */
+  const source = sourceFor('area-moves');
   const images = new Set<string>();
   const existing = new Set(layers);
   return {
     source,
+    /** The picked trip's route. */
+    routeSource: sourceFor('area-trip-route'),
     images,
     on(event: string, layerOrHandler: string | Handler, handler?: Handler) {
       const key = handler ? `${event}:${String(layerOrHandler)}` : event;
@@ -75,7 +82,7 @@ function fakeMap({ layers = ['events-points'] } = {}) {
     addImage: mock((id: string, _image: unknown, _options: unknown) => {
       images.add(id);
     }),
-    getSource: () => source,
+    getSource: (id: string) => sourceFor(id),
     fitBounds: mock((_bounds: unknown, _options: unknown) => {}),
     getCanvas: () => ({ style: { cursor: '' } }),
   };
@@ -155,6 +162,7 @@ describe('attachAreaMoves', () => {
       [MOVES_LINE_LAYER_ID, 'events-points'],
       [MOVES_HIT_LAYER_ID, 'events-points'],
       [MOVES_ARROW_LAYER_ID, 'events-points'],
+      [TRIP_ROUTE_LAYER_ID, 'events-points'],
     ]);
     expect(map.addImage.mock.calls[0]![0]).toBe(ARROW_IMAGE_ID);
     expect(map.addImage.mock.calls[0]![2]).toEqual({ sdf: true });
@@ -165,6 +173,7 @@ describe('attachAreaMoves', () => {
     map.fire('load');
 
     expect(map.addLayer.mock.calls.map(([, before]) => before)).toEqual([
+      undefined,
       undefined,
       undefined,
       undefined,
@@ -259,6 +268,88 @@ describe('attachAreaMoves', () => {
     expect(opened[0]!.lngLat).toEqual([-71.045, 42.357]);
   });
 
+  test('a trip row with a seen route draws it over the arrows and frames it, until another is picked', () => {
+    const { map, swap, list, opened } = setup();
+    map.fire('load');
+    const segments = [
+      [
+        [-71.06, 42.36],
+        [-71.05, 42.37],
+      ],
+      [
+        [-71.04, 42.365],
+        [-71.03, 42.36],
+      ],
+    ];
+    const view = {
+      ...VIEW,
+      trips: [
+        { edgeId: 'move-0', segments },
+        { edgeId: 'move-0', segments: [] },
+      ],
+    };
+    const html = `<ol class="trip-list">
+         <li><button class="trip-locate" data-edge-id="move-0" data-trip-index="0">Seen</button></li>
+         <li><button class="trip-locate" data-edge-id="move-0" data-trip-index="1">Unseen</button></li>
+       </ol>
+       <script type="application/json" id="moves-data">${JSON.stringify(view)}</script>`;
+    const click = (index: number) =>
+      (list.querySelectorAll('.trip-locate')[index] as unknown as { click(): void }).click();
+    const route = () =>
+      map.routeSource.setData.mock.calls.at(-1)![0] as {
+        features: { geometry: { coordinates: unknown } }[];
+      };
+    swap(html);
+    const arrowsDrawn = map.source.setData.mock.calls.length;
+
+    click(0);
+    expect(route().features.map((feature) => feature.geometry.coordinates)).toEqual(segments);
+    expect(map.fitBounds.mock.calls.at(-1)![0]).toEqual([-71.06, 42.36, -71.03, 42.37]);
+    // The arrows stay as they were, and no popup opens.
+    expect(map.source.setData).toHaveBeenCalledTimes(arrowsDrawn);
+    expect(opened).toEqual([]);
+
+    // The next poll for the same user keeps it; a trip with no route clears it.
+    swap(html);
+    expect(route().features).toHaveLength(2);
+    click(1);
+    expect(route().features).toEqual([]);
+    expect(map.fitBounds.mock.calls.at(-1)![0]).toEqual(ROW.bounds);
+  });
+
+  test("another user's view clears the route", () => {
+    const { map, swap, list } = setup();
+    map.fire('load');
+    const view = {
+      ...VIEW,
+      trips: [
+        {
+          edgeId: 'move-0',
+          segments: [
+            [
+              [-71.06, 42.36],
+              [-71.05, 42.37],
+            ],
+          ],
+        },
+      ],
+    };
+    swap(
+      `<ol class="trip-list"><li><button class="trip-locate" data-edge-id="move-0" data-trip-index="0">Seen</button></li></ol>
+       <script type="application/json" id="moves-data">${JSON.stringify(view)}</script>`,
+    );
+    (list.querySelector('.trip-locate') as unknown as { click(): void }).click();
+
+    swap(
+      `<script type="application/json" id="moves-data">${JSON.stringify({ ...VIEW, userId: 'CD' })}</script>`,
+    );
+
+    expect(map.routeSource.setData.mock.calls.at(-1)![0]).toEqual({
+      type: 'FeatureCollection',
+      features: [],
+    });
+  });
+
   test('clear drops the arrows', () => {
     const { map, swap, fragment, rendered, moves } = setup();
     map.fire('load');
@@ -268,7 +359,7 @@ describe('attachAreaMoves', () => {
     expect(rendered()).toEqual([]);
   });
 
-  test('recolours the arrows when the colour scheme changes', () => {
+  test('recolours the arrows and the route when the colour scheme changes', () => {
     const { map, colorScheme } = setup();
     map.fire('load');
     colorScheme.dispatchEvent(new Event('change'));
@@ -276,6 +367,7 @@ describe('attachAreaMoves', () => {
     expect(map.setPaintProperty.mock.calls.map(([layer, property]) => [layer, property])).toEqual([
       [MOVES_LINE_LAYER_ID, 'line-color'],
       [MOVES_ARROW_LAYER_ID, 'icon-color'],
+      [TRIP_ROUTE_LAYER_ID, 'line-color'],
     ]);
   });
 });

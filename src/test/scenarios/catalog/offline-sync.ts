@@ -38,7 +38,7 @@ export const offlineSync: Scenario = {
     areaEvents: ['O1 entered Home 07:30', 'O1 exited Home 08:01', 'O1 entered Work 08:25'],
     moves: [],
     // Not notified, but the Trips view still lists it, worked out from history.
-    trips: ['O1 Home → Work 08:01–08:25'],
+    trips: ['O1 Home → Work 08:01–08:25 complete'],
     visits: ['O1 Home 07:30–08:01', 'O1 Work 08:25– open'],
   },
 };

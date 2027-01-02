@@ -42,7 +42,11 @@ export const commute: Scenario = {
       'C1 entered Home 19:20',
     ],
     moves: ['C1 Home → Work 08:01–08:30', 'C1 Work → Gym 17:31–17:50', 'C1 Gym → Home 19:01–19:20'],
-    trips: ['C1 Home → Work 08:01–08:30', 'C1 Work → Gym 17:31–17:50', 'C1 Gym → Home 19:01–19:20'],
+    trips: [
+      'C1 Home → Work 08:01–08:30 complete',
+      'C1 Work → Gym 17:31–17:50 complete',
+      'C1 Gym → Home 19:01–19:20 complete',
+    ],
     visits: [
       'C1 Home 06:00–08:01',
       'C1 Work 08:30–17:31',
