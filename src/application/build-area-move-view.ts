@@ -1,6 +1,7 @@
+import { formatDistance } from '@/application/build-day-timeline-view.ts';
 import type { AreaMoveGraph } from '@/application/build-area-move-graph.ts';
 import { resolveTimeZone } from '@/application/build-area-event-view.ts';
-import type { Area, AreaMove } from '@/domain/types.ts';
+import type { Area, AreaMove, Trip, TripQualityReason } from '@/domain/types.ts';
 
 /** One edge of the graph: every move from one area to another, or back to it. */
 export type AreaMoveRow = {
@@ -30,10 +31,28 @@ export type AreaTripRow = {
   leftIso: string;
   /** In the view's time zone, e.g. `Tue, Dec 1, 8:15 AM`. */
   leftLabel: string;
+  /** Empty while the user has not arrived anywhere yet. */
   arrivedIso: string;
   arrivedLabel: string;
-  /** How long it took, e.g. `25 min`. */
+  /** How long it took, e.g. `25 min`, or `12 min so far` while under way. */
   durationLabel: string;
+  /**
+   * What the fixes show of the route, from trips only: e.g. `6.2 km`, or
+   * `Incomplete · distance unknown · 9 min unseen · a gap in the fixes`.
+   */
+  qualityLabel?: string;
+  /** The route's runs of fixes, as `[lon, lat]`, from trips only; drawn when the trip is picked. */
+  segments?: [number, number][][];
+};
+
+/** A trip's quality reasons, in words for the trips list. */
+const REASON_LABELS: Record<TripQualityReason, string> = {
+  gap: 'a gap in the fixes',
+  jump: 'a jump between fixes',
+  'low-accuracy': 'inaccurate fixes left out',
+  'missing-origin': 'start not seen',
+  'missing-destination': 'not arrived yet',
+  'no-path': 'no fixes on the way',
 };
 
 /** How many trips the list shows, newest first; the rest are counted. */
@@ -90,6 +109,11 @@ export type AreaMoveView = {
 };
 
 export type AreaMoveViewOptions = {
+  /**
+   * The period's trips, oldest first, as `readAreaTrips` gives them, for the
+   * trips list. Without them the list shows the graph's moves, with no route.
+   */
+  trips?: Trip[];
   /** IANA zone such as `America/New_York`. Unknown or missing zones fall back to UTC. */
   timeZone?: string;
   /**
@@ -187,33 +211,75 @@ export function buildAreaMoveView(
     );
   });
 
+  const knownTrips = options.trips?.filter(
+    (trip) =>
+      areasById.has(trip.origin.areaId) &&
+      (!trip.destination || areasById.has(trip.destination.areaId)),
+  );
+  const rowsForTrips = knownTrips
+    ?.slice(-TRIP_LIST_LIMIT)
+    .reverse()
+    .map((trip): AreaTripRow => {
+      const { destination, endedAt } = trip;
+      return {
+        // A trip still under way has no edge yet.
+        edgeId: destination
+          ? (edgeIds.get(edgeKey(trip.origin.areaId, destination.areaId)) ?? '')
+          : '',
+        fromLabel: labelFor(trip.origin.areaId),
+        toLabel: destination ? labelFor(destination.areaId) : 'Under way',
+        leftIso: new Date(trip.startedAt * 1000).toISOString(),
+        leftLabel: formatMoment(trip.startedAt),
+        arrivedIso: endedAt === null ? '' : new Date(endedAt * 1000).toISOString(),
+        arrivedLabel: endedAt === null ? '' : formatMoment(endedAt),
+        durationLabel: `${formatTravelTime(trip.elapsedSeconds)}${endedAt === null ? ' so far' : ''}`,
+        qualityLabel: describeQuality(trip),
+        segments: trip.segments
+          .filter((segment) => segment.length >= 2)
+          .map((segment) => segment.map((point): [number, number] => [point.lon, point.lat])),
+      };
+    });
   return {
     userId,
     timeZone,
     position: describePosition(graph.position, labelFor, formatMoment),
     rows,
-    trips: graph.moves
-      .slice(-TRIP_LIST_LIMIT)
-      .reverse()
-      .flatMap((move: AreaMove): AreaTripRow[] => {
-        const edgeId = edgeIds.get(edgeKey(move.fromAreaId, move.toAreaId));
-        if (!edgeId) return [];
-        return [
-          {
-            edgeId,
-            fromLabel: labelFor(move.fromAreaId),
-            toLabel: labelFor(move.toAreaId),
-            leftIso: new Date(move.leftAt * 1000).toISOString(),
-            leftLabel: formatMoment(move.leftAt),
-            arrivedIso: new Date(move.arrivedAt * 1000).toISOString(),
-            arrivedLabel: formatMoment(move.arrivedAt),
-            durationLabel: formatTravelTime(move.arrivedAt - move.leftAt),
-          },
-        ];
-      }),
-    tripCount: graph.moves.length,
+    trips:
+      rowsForTrips ??
+      graph.moves
+        .slice(-TRIP_LIST_LIMIT)
+        .reverse()
+        .flatMap((move: AreaMove): AreaTripRow[] => {
+          const edgeId = edgeIds.get(edgeKey(move.fromAreaId, move.toAreaId));
+          if (!edgeId) return [];
+          return [
+            {
+              edgeId,
+              fromLabel: labelFor(move.fromAreaId),
+              toLabel: labelFor(move.toAreaId),
+              leftIso: new Date(move.leftAt * 1000).toISOString(),
+              leftLabel: formatMoment(move.leftAt),
+              arrivedIso: new Date(move.arrivedAt * 1000).toISOString(),
+              arrivedLabel: formatMoment(move.arrivedAt),
+              durationLabel: formatTravelTime(move.arrivedAt - move.leftAt),
+            },
+          ];
+        }),
+    tripCount: knownTrips?.length ?? graph.moves.length,
     featureCollection: { type: 'FeatureCollection', features },
   };
+}
+
+/** What a trip's fixes show of its route, e.g. `Incomplete · distance unknown · a gap in the fixes`. */
+function describeQuality(trip: Trip): string {
+  return [
+    ...(trip.status === 'complete'
+      ? []
+      : [trip.status === 'incomplete' ? 'Incomplete' : 'Estimated']),
+    trip.distanceMeters === null ? 'distance unknown' : formatDistance(trip.distanceMeters),
+    ...(trip.unknownSeconds > 0 ? [`${formatTravelTime(trip.unknownSeconds)} unseen`] : []),
+    ...trip.reasons.map((reason) => REASON_LABELS[reason]),
+  ].join(' · ');
 }
 
 /** JSON, so no area ID can collide with another pair however it is spelt. */

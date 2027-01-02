@@ -349,20 +349,26 @@ export type Visit = {
 
 /**
  * A stretch of travel between two stops, detected from location history.
- * Inferred, not reported by the device.
+ * Inferred, not reported by the device. An area {@link Trip} can split into
+ * several legs at the places the user stopped on the way.
  */
-export type Trip = {
+export type Leg = {
   /** When the user set off (Unix epoch seconds); the previous stop's estimated departure. */
   startedAt: number;
   /** When the user arrived at the next stop, or the last fix if they never stopped. */
   endedAt: number;
   /** The route, oldest first: the start, every usable fix on the way, then the end. */
-  path: { lat: number; lon: number; tst: number }[];
-  /** Along `path` (meters). */
-  distanceMeters: number;
-  /** No fixes were reported on the way, so `path` is a straight line between the stops. */
+  path: PathPoint[];
+  /**
+   * Measured through the fixes on the way, as for a trip (meters). Unknown when
+   * the fixes break off or there are none: never a straight line between stops.
+   */
+  distanceMeters: number | null;
+  /** The fixes on the way in runs that join up, oldest first; none when no fixes were reported. */
+  segments: PathPoint[][];
+  /** No fixes were reported on the way, so `path` is only the two stops. */
   isPathEstimated: boolean;
-  /** The user had not stopped again by the last fix, so the trip may still be going. */
+  /** The user had not stopped again by the last fix, so the leg may still be going. */
   isOngoing: boolean;
 };
 
@@ -474,4 +480,78 @@ export type ObservationCoverage = {
   latest: number | null;
   first: number | null;
   last: number | null;
+};
+
+/** A point the user was at, at a moment (Unix epoch seconds). */
+export type PathPoint = { lat: number; lon: number; tst: number };
+
+/**
+ * Why a trip's route is not one clean run of fixes:
+ *
+ * - `gap`: no fix for more than five minutes, or none near one end.
+ * - `jump`: two fixes further apart than anyone could travel between them.
+ * - `low-accuracy`: fixes too inaccurate to use were left out.
+ * - `missing-origin`: the history starts part-way through the stay it left.
+ * - `missing-destination`: the user has not arrived anywhere yet.
+ * - `no-path`: no fix between setting off and arriving.
+ */
+export type TripQualityReason =
+  | 'gap'
+  | 'jump'
+  | 'low-accuracy'
+  | 'missing-origin'
+  | 'missing-destination'
+  | 'no-path';
+
+/**
+ * How far a trip's fixes can be trusted:
+ *
+ * - `complete`: fixes all the way, so its route and distance are known.
+ * - `incomplete`: an end is missing, or the fixes break off on the way.
+ * - `estimated`: known only from the area events, with no fix on the way.
+ */
+export type TripStatus = 'complete' | 'incomplete' | 'estimated';
+
+/** One end of a trip: the stay's area and the visit to it. */
+export type TripEndpoint = {
+  /** The area the stay is named after, as for the move. */
+  areaId: string;
+  /**
+   * The `area.entered` event that began the user's visit to that area, which
+   * identifies the visit. Unknown when the history starts part-way through it.
+   * Recomputing a user's events gives them new IDs.
+   */
+  entryEventId: number | null;
+};
+
+/**
+ * A move from one area to another (or back to the same one), with the route
+ * the user's fixes show. Worked out from area events and fixes when asked for;
+ * nothing stores it. Its times are those of the move: `startedAt` is when
+ * leaving was confirmed, and `endedAt` when the user arrived.
+ */
+export type Trip = {
+  userId: string;
+  origin: TripEndpoint;
+  /** Unknown while the user has not arrived anywhere yet. */
+  destination: TripEndpoint | null;
+  /** Unix epoch seconds. */
+  startedAt: number;
+  /** Unix epoch seconds; `null` while the user has not arrived anywhere yet. */
+  endedAt: number | null;
+  /** From setting off to arriving, or to the latest fix while not yet arrived (seconds). */
+  elapsedSeconds: number;
+  /** The part of `elapsedSeconds` that fixes cover, joined up (seconds). */
+  observedSeconds: number;
+  /** The rest of `elapsedSeconds`, when nobody knows where the user was (seconds). */
+  unknownSeconds: number;
+  /** The fixes on the way, in runs that join up, oldest first. */
+  segments: PathPoint[][];
+  /** Along `segments`, only when `status` is `complete` (meters); never a straight-line guess. */
+  distanceMeters: number | null;
+  status: TripStatus;
+  /** Each at most once; empty for a clean run of fixes. */
+  reasons: TripQualityReason[];
+  /** Which version of the rules worked the trip out, so a stored copy can tell it is stale. */
+  algorithmVersion: number;
 };

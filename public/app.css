@@ -1486,7 +1486,7 @@ body {
   border-left: 3px solid var(--timeline-color);
 }
 
-.pico .timeline-trip .timeline-locate {
+.pico .timeline-leg .timeline-locate {
   border-left: 3px solid color-mix(in srgb, var(--timeline-color) 45%, transparent);
 }
 
@@ -1509,7 +1509,7 @@ body {
   white-space: nowrap;
 }
 
-.timeline-trip .timeline-label {
+.timeline-leg .timeline-label {
   font-weight: 500;
 }
 

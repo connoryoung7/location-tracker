@@ -9,6 +9,7 @@ import {
   type AreaMoveLineFeature,
 } from '@/application/build-area-move-view.ts';
 import { distanceMeters } from '@/application/replay-geofence.ts';
+import type { Trip } from '@/domain/types.ts';
 import { buildArea } from '@/test/factories.ts';
 
 const HOME = buildArea({ id: 'home', name: 'Home', lat: 42.36, lon: -71.06 });
@@ -42,6 +43,31 @@ const GRAPH: AreaMoveGraph = {
     { fromAreaId: 'home', toAreaId: 'work', leftAt: TST - 1_500, arrivedAt: TST },
   ],
 };
+
+/** A complete Home → Work trip arriving at `TST`, 25 minutes and 2.4 km along two fixes. */
+function trip(overrides: Partial<Trip> = {}): Trip {
+  return {
+    userId: 'AB',
+    origin: { areaId: 'home', entryEventId: 1 },
+    destination: { areaId: 'work', entryEventId: 2 },
+    startedAt: TST - 1_500,
+    endedAt: TST,
+    elapsedSeconds: 1_500,
+    observedSeconds: 1_500,
+    unknownSeconds: 0,
+    segments: [
+      [
+        { lat: 42.36, lon: -71.06, tst: TST - 1_500 },
+        { lat: 42.36, lon: -71.03, tst: TST },
+      ],
+    ],
+    distanceMeters: 2_400,
+    status: 'complete',
+    reasons: [],
+    algorithmVersion: 1,
+    ...overrides,
+  };
+}
 
 function lines(view: ReturnType<typeof buildAreaMoveView>) {
   return view.featureCollection.features.filter(
@@ -122,6 +148,82 @@ describe('buildAreaMoveView', () => {
         durationLabel: 'under a minute',
       }),
     ]);
+  });
+
+  test('with trips, lists each with what its fixes saw, newest first, and one still under way', () => {
+    const view = buildAreaMoveView('AB', GRAPH, {
+      timeZone: 'America/New_York',
+      areas: [HOME, WORK],
+      trips: [
+        trip(),
+        trip({
+          origin: { areaId: 'work', entryEventId: 2 },
+          destination: { areaId: 'home', entryEventId: 3 },
+          startedAt: TST + 600,
+          endedAt: TST + 2_400,
+          elapsedSeconds: 1_800,
+          observedSeconds: 600,
+          unknownSeconds: 1_200,
+          segments: [[{ lat: 42.36, lon: -71.03, tst: TST + 600 }], []],
+          distanceMeters: null,
+          status: 'incomplete',
+          reasons: ['gap'],
+        }),
+        trip({
+          origin: { areaId: 'home', entryEventId: 3 },
+          destination: null,
+          startedAt: TST + 3_000,
+          endedAt: null,
+          elapsedSeconds: 240,
+          observedSeconds: 0,
+          unknownSeconds: 240,
+          segments: [],
+          distanceMeters: null,
+          status: 'estimated',
+          reasons: ['missing-destination', 'no-path'],
+        }),
+      ],
+    });
+
+    expect(
+      view.trips.map(({ fromLabel, toLabel, durationLabel, qualityLabel }) => [
+        `${fromLabel} → ${toLabel}`,
+        durationLabel,
+        qualityLabel,
+      ]),
+    ).toEqual([
+      [
+        'Home → Under way',
+        '4 min so far',
+        'Estimated · distance unknown · 4 min unseen · not arrived yet · no fixes on the way',
+      ],
+      [
+        'Work → Home',
+        '30 min',
+        'Incomplete · distance unknown · 20 min unseen · a gap in the fixes',
+      ],
+      ['Home → Work', '25 min', '2.4 km'],
+    ]);
+    expect(view.trips[0]!).toMatchObject({ edgeId: '', arrivedIso: '', arrivedLabel: '' });
+    expect(view.trips[2]!.segments).toEqual([
+      [
+        [-71.06, 42.36],
+        [-71.03, 42.36],
+      ],
+    ]);
+    // A lone fix is no line to draw.
+    expect(view.trips[1]!.segments).toEqual([]);
+    expect(view.tripCount).toBe(3);
+  });
+
+  test('with trips, leaves out those to or from an area the user no longer has', () => {
+    const view = buildAreaMoveView('AB', GRAPH, {
+      areas: [HOME, WORK],
+      trips: [trip(), trip({ destination: { areaId: 'gone', entryEventId: 9 } })],
+    });
+
+    expect(view.trips).toHaveLength(1);
+    expect(view.tripCount).toBe(1);
   });
 
   test('lists at most 200 trips, the newest, but counts them all', () => {

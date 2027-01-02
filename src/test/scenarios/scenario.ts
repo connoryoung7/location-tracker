@@ -118,8 +118,11 @@ export type ScenarioExpectation = {
    */
   moves?: string[];
   /**
-   * `R1 Home → Courts 08:00–08:20`: every trip on the scenario's date, per
-   * device, as the map's Trips view lists them from stored history.
+   * `R1 Home → Courts 08:00–08:20 complete`: every trip that arrived on the
+   * scenario's date, per device, as the map's Trips list reads them from stored
+   * history, with its status and any quality reasons:
+   * `R1 Home → Courts 08:00–08:20 incomplete (gap)`. One still under way is
+   * last, with no destination: `R1 Home → ? 10:00– incomplete (missing-destination)`.
    */
   trips?: string[];
   /** Location rows stored per device. */

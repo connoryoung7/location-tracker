@@ -17,9 +17,13 @@ except on a round trip, which never completes a rule.
   takes (the median, from leaving to arriving), and when it last happened. A row
   frames both areas on the map and opens the move's popup.
 - **Trips**, each single move in the time frame, newest first: where from and to,
-  when the user left and arrived, and how long it took. Clicking one frames its
-  areas and opens its arrow's popup. The list keeps the latest 200 and says how
-  many there are in all.
+  when the user left and arrived, how long it took, and what the fixes on the way
+  show (see [Trips and their routes](#trips-and-their-routes)): the distance when
+  they cover the whole way, or why not, such as _Incomplete · distance unknown ·
+  9 min unseen · a gap in the fixes_. A trip still under way comes first, going to
+  _Under way_. Clicking a trip whose fixes were seen draws its route on the map and
+  frames it; clicking any other frames its areas and opens its arrow's popup. The
+  list keeps the latest 200 and says how many there are in all.
 - **Arrows on the map**, from one area's centre to the other's. Busier moves draw
   thicker. Each arrow bows to the right of the way it goes, so Home → Work and
   Work → Home sit side by side like two lanes instead of on top of each other.
@@ -31,8 +35,9 @@ This is the map's **Trips** view. It counts only the moves that arrived in the
 map's time frame (see [Map views](area-map-ui.md#map-views)), including one that
 left before the time frame began. The position ignores the time frame: someone who
 has been at Home for two weeks is still at Home when you look at last Tuesday.
-For a time frame that ended in the past, the moves are worked out from the events
-up to its end, and the position separately from the newest 500 events.
+The trips are worked out from every one of the user's area events, whatever the
+time frame, so each stay is named after all its areas; the position comes from the
+newest 500.
 
 The panel polls with the events, every 30 seconds, and reloads after a recompute or
 an area change, since it is built from the events and named after the areas.
@@ -118,32 +123,72 @@ are named and chained as if it hadn't happened. Round trips never complete a
   left out, since there is no circle to draw them from. They still break the
   chain, so Work → (deleted) → Home never becomes Work → Home.
 - **Gaps.** A phone that goes quiet after leaving A and reappears in B days later
-  still counts as one move from A to B, with a long travel time.
-- **History.** The graph is built from the user's newest 5,000 events, which is
-  years of a few a day. Past that, "All time" means those 5,000. The first move in
-  the history can be missed if the user's exit from the previous area is older
-  than that.
+  still counts as one move from A to B, with a long travel time. Its trip says it
+  is incomplete and has no distance.
 - **Accuracy follows the events.** Change an area and the events made before it no
   longer match it; **Recompute events** rebuilds them, and the moves with them.
+
+## Trips and their routes
+
+Each move is also a **trip** (`readAreaTrips`; `Trip` in `src/domain/types.ts`):
+the same move, with the route the user's fixes show between leaving and arriving.
+Area trips are the only trips. The graph, the Trips list, route rules and departure
+times all count the same ones, and the [Day timeline](day-timeline.md) calls its
+stop-to-stop pieces legs.
+
+- **Route.** The fixes from leaving to arriving, oldest first, in segments. Two
+  fixes more than 5 minutes apart, or further apart than 100 m/s (360 km/h) could
+  cover, are not joined. Fixes less accurate than 200 m are left out, as for
+  visited places. `measurePath` traces it, for the Day timeline's legs too.
+- **Status.** `complete` when the segments join up all the way. `incomplete` when
+  a gap or a jump breaks them, when the history starts part-way through the stay
+  it left, or when the user hasn't arrived anywhere yet. `estimated` when no fix
+  was reported on the way, so the trip is known only from the area events.
+- **Distance.** Along the segments, for a complete trip only. Otherwise it is
+  `null`: never a straight line between the areas.
+- **Time.** `elapsedSeconds` from leaving to arriving, split into the
+  `observedSeconds` the segments cover and the `unknownSeconds` they don't. An
+  edge's travel time is still the median over all its trips, as before, so a phone
+  that reports sparsely keeps one, and an odd outage barely moves it.
+- **Reasons.** Why the route is not one clean run: `gap`, `jump`, `low-accuracy`,
+  `missing-origin`, `missing-destination` and `no-path`, each at most once.
+- **Visits.** Each end names the area its stay is named after, and the
+  `area.entered` event that began the user's visit there. Recomputing a user's
+  events gives those events new IDs.
+- **Version.** `algorithmVersion` goes up whenever these rules change what a trip
+  says, so trips stored later (#78) can tell they are stale.
+
+A trip still under way, when the user has left an area and not arrived anywhere
+yet, comes last. It has no destination or arrival, and its elapsed time runs to the
+latest fix.
+
+Nothing stores trips: they are worked out when asked for. Every one of the user's
+area events is read, a few a day, through the `(user_id, tst)` index, so each stay
+is named after all its areas whatever the period. Fixes are read, through the
+`(tid, tst)` index, only for the trips asked for, so **All time** reads the fixes of
+every trip the user has made. Storing trips is #78, if that gets slow.
 
 ## How it fits together
 
 ```text
 GET /fragments/moves?userId=&range=&from=&to=&tz=
         │
-        ├─► listAreaEvents(user, newest 5,000      AreaEventRepository
-        │     before the time frame's end)
-        ├─► listAreas(user)                         AreaRepository
+        ├─► listAreas(user)                          AreaRepository
+        ├─► listAreaEvents(user, newest 500)         AreaEventRepository: where they are now
         ▼
-buildAreaMoveGraph      AreaMoveTracker over every event;     src/application/build-area-move-graph.ts
-        │               edges and trips from moves in the time frame
-        ├─► confirmRoundTrips: listLocations(user,   LocationHistoryRepository
-        │     each short round trip's minutes)
+readAreaTrips           AreaMoveTracker over every event;     src/application/read-area-trips.ts
+        │               the trips that arrived in the time frame
+        ├─► streamAreaEvents(user)                   VisitRepository
+        ├─► confirmRoundTrips, then each trip's       LocationHistoryRepository
+        │     fixes: listLocations(user, its minutes)
         ▼
-buildAreaMoveView       names, times, curved lines, arrows    src/application/build-area-move-view.ts
+buildAreaTripGraph      edges from those trips                src/application/build-area-move-graph.ts
         │
         ▼
-list markup + moves-data JSON ──► public/area-moves.js ──► MapLibre source `area-moves`
+buildAreaMoveView       names, times, curved lines, arrows,   src/application/build-area-move-view.ts
+        │               each trip's route and what it shows
+        ▼
+list markup + moves-data JSON ──► public/area-moves.js ──► MapLibre sources `area-moves`, `area-trip-route`
 ```
 
 Like the other panels, one response carries both the list and a
@@ -169,12 +214,18 @@ through the same tracker, they always agree on what a move is.
 
 ## Route
 
-| Route                                               | Purpose                                                 |
-| --------------------------------------------------- | ------------------------------------------------------- |
-| `GET /fragments/moves?userId=&range=&from=&to=&tz=` | HTMX fragment: position, moves list, trips, map arrows  |
+| Route                                               | Purpose                                                        |
+| --------------------------------------------------- | -------------------------------------------------------------- |
+| `GET /fragments/moves?userId=&range=&from=&to=&tz=` | HTMX fragment: position, moves list, trips, map arrows         |
+| `GET /trips?userId=&from=&to=`                      | JSON: the user's trips that set off in `[from, to)`, as `Trip` |
 
 `range` is the map's time frame: `today`, `yesterday`, `7d`, `30d`, `90d`, `all`,
 or `custom` with `from` and `to` dates (`YYYY-MM-DD`, both included). It defaults
 to `7d`. The older `days` (`7`, `30`, `90` or `all`) still works when `range` is
 missing, so saved links load. `tz` is the viewer's IANA time zone, sent by the
 page's user form, and falls back to UTC.
+
+`GET /trips` takes `from` and `to` as whole Unix epoch seconds, `from` before `to`,
+and answers `{ "trips": [...] }`, each as described in
+[Trips and their routes](#trips-and-their-routes). A trip that set off in the range
+is there whole, however late it arrived, so one across midnight is never cut in two.

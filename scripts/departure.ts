@@ -11,6 +11,8 @@ import {
 import { isDateKey, zonedDayRange } from '@/application/zoned-day.ts';
 import { SqliteLocationRepository } from '@/repository/location-repository/sqlite.repository.ts';
 import { PostgresLocationRepository } from '@/repository/location-repository/postgres.repository.ts';
+import { PostgresAreaRepository } from '@/repository/area-repository/postgres.repository.ts';
+import { SqliteAreaRepository } from '@/repository/area-repository/sqlite.repository.ts';
 
 const usage = `bun scripts/departure.ts recommend --user ID --from AREA_ID --to AREA_ID --tz ZONE --weekday Mon --arrive 09:00
 bun scripts/departure.ts evaluate --user ID --from AREA_ID --to AREA_ID --tz ZONE --holdout YYYY-MM-DD
@@ -71,9 +73,13 @@ async function main() {
     const repo = sql
       ? new PostgresLocationRepository(sql)
       : new SqliteLocationRepository(db!, { readOnly: true });
+    // To name each stay after its smallest area, and to check round trips.
+    const areas = await (
+      sql ? new PostgresAreaRepository(sql) : new SqliteAreaRepository(db!)
+    ).listAreas(user);
     console.log(
       JSON.stringify(
-        query(await observedRouteTrips(repo, user, { fromAreaId: from, toAreaId: to })),
+        query(await observedRouteTrips(repo, user, { fromAreaId: from, toAreaId: to }, areas)),
         null,
         2,
       ),

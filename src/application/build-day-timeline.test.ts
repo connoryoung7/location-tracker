@@ -3,7 +3,7 @@ import { describe, expect, mock, test } from 'bun:test';
 import {
   buildDayTimeline,
   type TimelineStop,
-  type TimelineTrip,
+  type TimelineLeg,
 } from '@/application/build-day-timeline.ts';
 import { distanceMeters } from '@/application/replay-geofence.ts';
 import { zonedDayRange } from '@/application/zoned-day.ts';
@@ -73,13 +73,13 @@ function setup(
   };
 }
 
-const stops = (entries: (TimelineStop | TimelineTrip)[]) =>
+const stops = (entries: (TimelineStop | TimelineLeg)[]) =>
   entries.filter((entry): entry is TimelineStop => entry.kind === 'stop');
-const trips = (entries: (TimelineStop | TimelineTrip)[]) =>
-  entries.filter((entry): entry is TimelineTrip => entry.kind === 'trip');
+const legs = (entries: (TimelineStop | TimelineLeg)[]) =>
+  entries.filter((entry): entry is TimelineLeg => entry.kind === 'leg');
 
 describe('buildDayTimeline', () => {
-  test('two stops give one trip, traced through the fixes on the way', async () => {
+  test('two stops give one leg, traced through the fixes on the way', async () => {
     const leave = DAY.from + 9 * HOUR;
     const { build } = setup([
       ...stay(HOME, DAY.from + 8 * HOUR, 60),
@@ -89,10 +89,10 @@ describe('buildDayTimeline', () => {
 
     const { entries } = await build();
 
-    expect(entries.map((entry) => entry.kind)).toEqual(['stop', 'trip', 'stop']);
+    expect(entries.map((entry) => entry.kind)).toEqual(['stop', 'leg', 'stop']);
     const [home, market] = stops(entries);
-    const [trip] = trips(entries);
-    expect(trip).toMatchObject({
+    const [leg] = legs(entries);
+    expect(leg).toMatchObject({
       startedAt: home!.departedAt,
       endedAt: market!.arrivedAt,
       fromLabel: 'Unknown place',
@@ -102,29 +102,47 @@ describe('buildDayTimeline', () => {
       isFromOpenStreetMap: false,
     });
     // Both stops' centres, with every fix on the way between them.
-    expect(trip!.path).toHaveLength(ON_THE_WAY.length + 2);
-    expect(trip!.path[0]).toMatchObject({ lat: home!.lat, lon: home!.lon });
-    expect(trip!.path.at(-1)).toMatchObject({ lat: market!.lat, lon: market!.lon });
+    expect(leg!.path).toHaveLength(ON_THE_WAY.length + 2);
+    expect(leg!.path[0]).toMatchObject({ lat: home!.lat, lon: home!.lon });
+    expect(leg!.path.at(-1)).toMatchObject({ lat: market!.lat, lon: market!.lon });
     // Following the route is longer than the straight line.
     const straight = distanceMeters(HOME, MARKET.lat, MARKET.lon);
-    expect(trip!.distanceMeters).toBeGreaterThan(straight);
-    expect(trip!.distanceMeters).toBeLessThan(straight * 1.5);
+    expect(leg!.distanceMeters).toBeGreaterThan(straight);
+    expect(leg!.distanceMeters).toBeLessThan(straight * 1.5);
   });
 
-  test('a quiet phone gives a straight, estimated path', async () => {
+  test('a quiet phone has unknown distance', async () => {
     const { build } = setup([
       ...stay(HOME, DAY.from + 8 * HOUR, 60),
       ...stay(MARKET, DAY.from + 9 * HOUR + 20 * MINUTE, 40),
     ]);
 
-    const [trip] = trips((await build()).entries);
+    const [leg] = legs((await build()).entries);
 
-    expect(trip!.path).toHaveLength(2);
-    expect(trip!.isPathEstimated).toBe(true);
-    expect(trip!.distanceMeters).toBeCloseTo(distanceMeters(HOME, MARKET.lat, MARKET.lon), 0);
+    expect(leg!.path).toHaveLength(2);
+    expect(leg!.isPathEstimated).toBe(true);
+    expect(leg!.distanceMeters).toBeNull();
+    expect(leg!.segments).toEqual([]);
   });
 
-  test('still moving at the last fix gives an ongoing trip', async () => {
+  test('a route broken by a jump leaves the distance unknown, not a guess across it', async () => {
+    const leave = DAY.from + 9 * HOUR;
+    const { build } = setup([
+      ...stay(HOME, DAY.from + 8 * HOUR, 60),
+      ...travel(ON_THE_WAY, leave + MINUTE),
+      // A fix 110 km north, 30 seconds after the second one: no one got there and back.
+      fix(43.35, -71.08, leave + 2 * MINUTE + 30),
+      ...stay(MARKET, leave + (ON_THE_WAY.length + 1) * MINUTE, 40),
+    ]);
+
+    const [leg] = legs((await build()).entries);
+
+    expect(leg!.isPathEstimated).toBe(false);
+    expect(leg!.segments.length).toBeGreaterThan(1);
+    expect(leg!.distanceMeters).toBeNull();
+  });
+
+  test('still moving at the last fix gives an ongoing leg', async () => {
     const leave = DAY.from + 9 * HOUR;
     const { build } = setup([
       ...stay(HOME, DAY.from + 8 * HOUR, 60),
@@ -133,11 +151,11 @@ describe('buildDayTimeline', () => {
 
     const { entries } = await build();
 
-    expect(entries.map((entry) => entry.kind)).toEqual(['stop', 'trip']);
-    const [trip] = trips(entries);
-    expect(trip).toMatchObject({ isOngoing: true, fromLabel: 'Unknown place' });
-    expect(trip!.toLabel).toBeUndefined();
-    expect(trip!.endedAt).toBe(leave + ON_THE_WAY.length * MINUTE);
+    expect(entries.map((entry) => entry.kind)).toEqual(['stop', 'leg']);
+    const [leg] = legs(entries);
+    expect(leg).toMatchObject({ isOngoing: true, fromLabel: 'Unknown place' });
+    expect(leg!.toLabel).toBeUndefined();
+    expect(leg!.endedAt).toBe(leave + ON_THE_WAY.length * MINUTE);
   });
 
   test('an overnight stay is found whole, running past midnight', async () => {
@@ -154,7 +172,7 @@ describe('buildDayTimeline', () => {
     expect(home!.departedAt).toBeGreaterThanOrEqual(leave);
   });
 
-  test('stops and trips wholly outside the day are left out', async () => {
+  test('stops and legs wholly outside the day are left out', async () => {
     const { build } = setup([
       // The evening before: a market visit, then home for the night.
       ...stay(MARKET, DAY.from - 10 * HOUR, 30),
@@ -171,7 +189,7 @@ describe('buildDayTimeline', () => {
     const [home] = stops(entries);
     expect(home!.arrivedAt).toBe(DAY.from - 9 * HOUR);
     // The phone went quiet at home, so the user is taken to have stayed until
-    // just before the next morning's trip: the stop runs past midnight.
+    // just before the next morning's leg: the stop runs past midnight.
     expect(home!.departedAt).toBeGreaterThan(DAY.to);
   });
 
@@ -207,8 +225,8 @@ describe('buildDayTimeline', () => {
       category: 'Grocery store',
       isFromOpenStreetMap: true,
     });
-    // The trip carries the credit too, for when the looked-up stop is outside the day.
-    expect(trips(entries)[0]).toMatchObject({
+    // The leg carries the credit too, for when the looked-up stop is outside the day.
+    expect(legs(entries)[0]).toMatchObject({
       fromLabel: 'Home',
       toLabel: 'Fresh Market',
       isFromOpenStreetMap: true,
@@ -261,9 +279,9 @@ describe('buildDayTimeline', () => {
       ...stay(MARKET, leave + 10 * MINUTE, 40),
     ]);
 
-    const [trip] = trips((await build()).entries);
+    const [leg] = legs((await build()).entries);
 
-    expect(trip!.path.some((point) => point.lat === 42.5)).toBe(false);
-    expect(trip!.path).toHaveLength(ON_THE_WAY.length + 2);
+    expect(leg!.path.some((point) => point.lat === 42.5)).toBe(false);
+    expect(leg!.path).toHaveLength(ON_THE_WAY.length + 2);
   });
 });

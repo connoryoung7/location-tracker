@@ -208,3 +208,7 @@ export interface VisitRepository {
   ): AsyncIterable<GeofenceEvent & { id: number }>;
   observationCoverage(userId: string, from: number, to: number): Promise<ObservationCoverage>;
 }
+
+/** What area trips are worked out from: a user's area events and their fixes. */
+export type TripHistory = Pick<LocationHistoryRepository, 'listLocations'> &
+  Pick<VisitRepository, 'streamAreaEvents'>;

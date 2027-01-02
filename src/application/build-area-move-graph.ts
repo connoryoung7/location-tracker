@@ -1,5 +1,5 @@
 import type { GeofenceEvent } from '@/domain/events.ts';
-import type { Area, AreaMove, AreaPosition } from '@/domain/types.ts';
+import type { Area, AreaMove, AreaPosition, Trip } from '@/domain/types.ts';
 import { confirmRoundTrips, type UserFixes } from '@/application/confirm-round-trips.ts';
 import { AreaMoveTracker, groupEventsByFix } from '@/application/track-area-moves.ts';
 
@@ -59,24 +59,57 @@ export async function buildAreaMoveGraph(
   areas: Area[],
   options: AreaMoveGraphOptions = {},
 ): Promise<AreaMoveGraph> {
-  const {
-    since = Number.NEGATIVE_INFINITY,
-    until = Number.POSITIVE_INFINITY,
-    recentMoveLimit = DEFAULT_RECENT_MOVE_LIMIT,
-  } = options;
-  const areasById = new Map(areas.map((area) => [area.id, area]));
-
+  const { since = Number.NEGATIVE_INFINITY, until = Number.POSITIVE_INFINITY } = options;
   const tracker = new AreaMoveTracker(areas);
   for (const fix of groupEventsByFix(events)) tracker.applyFix(fix);
   // Named once every event is in, so each stay is named after all its areas.
   const inPeriod = tracker.moves.filter(
-    (move) =>
-      move.arrivedAt >= since &&
-      move.arrivedAt < until &&
-      areasById.has(move.fromAreaId) &&
-      areasById.has(move.toAreaId),
+    (move) => move.arrivedAt >= since && move.arrivedAt < until,
   );
-  const moves: AreaMove[] = await confirmRoundTrips(inPeriod, areas, options.fixes);
+  const moves = await confirmRoundTrips(inPeriod, areas, options.fixes);
+  return graphOf(moves, tracker.position, areas, options);
+}
+
+/**
+ * Builds the same graph from a user's trips, as `readAreaTrips` works them
+ * out, so the graph and the trips list count the same moves. A trip still
+ * under way has no edge yet. Pass the trips of the period: all are counted.
+ *
+ * @param position Where the user is now, which trips alone cannot say.
+ */
+export function buildAreaTripGraph(
+  trips: Trip[],
+  position: AreaPosition,
+  areas: Area[],
+  options: Pick<AreaMoveGraphOptions, 'recentMoveLimit'> = {},
+): AreaMoveGraph {
+  const moves = trips.flatMap((trip): AreaMove[] =>
+    trip.destination && trip.endedAt !== null
+      ? [
+          {
+            fromAreaId: trip.origin.areaId,
+            toAreaId: trip.destination.areaId,
+            leftAt: trip.startedAt,
+            arrivedAt: trip.endedAt,
+          },
+        ]
+      : [],
+  );
+  return graphOf(moves, position, areas, options);
+}
+
+/** Counts `moves` into edges, leaving out any to or from an area the user no longer has. */
+function graphOf(
+  allMoves: AreaMove[],
+  position: AreaPosition,
+  areas: Area[],
+  options: Pick<AreaMoveGraphOptions, 'recentMoveLimit'>,
+): AreaMoveGraph {
+  const { recentMoveLimit = DEFAULT_RECENT_MOVE_LIMIT } = options;
+  const areasById = new Map(areas.map((area) => [area.id, area]));
+  const moves = allMoves.filter(
+    (move) => areasById.has(move.fromAreaId) && areasById.has(move.toAreaId),
+  );
 
   const edges = new Map<string, { edge: AreaMoveEdge; travelSeconds: number[] }>();
   for (const move of moves) {
@@ -102,7 +135,6 @@ export async function buildAreaMoveGraph(
     .map(({ edge, travelSeconds }) => ({ ...edge, medianTravelSeconds: median(travelSeconds) }))
     .sort((a, b) => b.count - a.count || b.lastArrivedAt - a.lastArrivedAt);
 
-  const { position } = tracker;
   const nodeIds = new Set(sortedEdges.flatMap((edge) => [edge.fromAreaId, edge.toAreaId]));
   if (position.kind === 'at') nodeIds.add(position.areaId);
   if (position.kind === 'travelling') nodeIds.add(position.fromAreaId);

@@ -1,4 +1,5 @@
 import { boundaryDrift } from '@/test/scenarios/catalog/boundary-drift.ts';
+import { brokenRoutes } from '@/test/scenarios/catalog/broken-routes.ts';
 import { commute } from '@/test/scenarios/catalog/commute.ts';
 import { nestedAreas } from '@/test/scenarios/catalog/nested-areas.ts';
 import { offlineSync } from '@/test/scenarios/catalog/offline-sync.ts';
@@ -19,6 +20,7 @@ export const SCENARIOS: Scenario[] = [
   nestedAreas,
   twoDevices,
   roundTrips,
+  brokenRoutes,
 ];
 
 export function findScenario(name: string): Scenario | undefined {

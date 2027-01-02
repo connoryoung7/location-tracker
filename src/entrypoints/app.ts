@@ -59,6 +59,7 @@ const app = createAppServer({
   areaCategories: createAreaCategoryRepository(store),
   users: repo,
   visitRepository: repo,
+  tripHistory: repo,
   areaRepo,
   areaEvents: repo,
   locations: repo,

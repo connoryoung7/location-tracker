@@ -10,13 +10,14 @@ import {
   type AreaEventListRow,
   type AreaEventView,
 } from '@/application/build-area-event-view.ts';
-import { buildAreaMoveGraph } from '@/application/build-area-move-graph.ts';
+import { buildAreaMoveGraph, buildAreaTripGraph } from '@/application/build-area-move-graph.ts';
 import {
   buildAreaMoveView,
   type AreaMoveRow,
   type AreaMoveView,
   type AreaTripRow,
 } from '@/application/build-area-move-view.ts';
+import { readAreaTrips } from '@/application/read-area-trips.ts';
 import {
   buildAreaListView,
   type AreaCategoryRow,
@@ -47,7 +48,6 @@ import {
   TIME_FRAME_LABELS,
   TIME_FRAME_PRESETS,
   describeTimeFrame,
-  isRangeOpen,
   parseTimeFrame,
   resolveTimeFrame,
   type TimeFrame,
@@ -89,6 +89,7 @@ import type {
   MetricsCollector,
   RouteRuleRepository,
   TrackedUserRepository,
+  TripHistory,
 } from '@/domain/ports.ts';
 
 /**
@@ -97,12 +98,14 @@ import type {
  * event publisher).
  */
 export interface AppDeps {
+  /** A user's area events and fixes, for their trips: behind the moves panel and `GET /trips`. */
+  tripHistory?: TripHistory;
   visitRepository?: VisitRepository;
   users: TrackedUserRepository;
   recompute?: (userId: string) => Promise<{ locations: number; before: number; after: number }>;
   /** Works out where a user stopped within `range` (Unix epoch seconds). */
   visitedPlaces?: (userId: string, range: { from?: number }) => Promise<VisitedPlace[]>;
-  /** Works out one of a user's days (`YYYY-MM-DD` in `timeZone`): their stops and trips. */
+  /** Works out one of a user's days (`YYYY-MM-DD` in `timeZone`): their stops and legs. */
   dayTimeline?: (userId: string, day: { date: string; timeZone: string }) => Promise<DayTimeline>;
   areaRepo: AreaRepository;
   areaCategories: AreaCategoryRepository;
@@ -149,6 +152,11 @@ function describeIssues(issues: { path: readonly PropertyKey[]; message: string 
 const MAX_USER_ID_LENGTH = 64;
 
 type UserIdParam = { kind: 'missing' } | { kind: 'invalid' } | { kind: 'valid'; userId: string };
+
+/** A whole number of Unix epoch seconds from a query parameter, or `undefined` when it is not one. */
+function parseEpochSeconds(value: unknown): number | undefined {
+  return typeof value === 'string' && /^\d{1,12}$/.test(value) ? Number(value) : undefined;
+}
 
 /**
  * Reads the page-wide user from a query string or body. Blank means no user is
@@ -484,15 +492,8 @@ function renderPeriodSelect(): string {
 }
 
 /**
- * How many of a user's newest area events the moves graph is built from. Events
- * are a handful a day, so this reaches back years; past it, "All time" means
- * the newest this many.
- */
-const MOVE_EVENT_LIMIT = 5_000;
-
-/**
- * How many of a user's newest events say where they are now, when the moves
- * are for a past time frame. As many as route rules replay for the same.
+ * How many of a user's newest events say where they are now, whatever the
+ * moves' time frame. As many as route rules replay for the same.
  */
 const POSITION_EVENT_LIMIT = 500;
 
@@ -511,12 +512,12 @@ function renderMoveRow(row: AreaMoveRow, userId: string): string {
       </li>`;
 }
 
-function renderTripRow(trip: AreaTripRow): string {
+function renderTripRow(trip: AreaTripRow, index: number): string {
   return `
         <li>
-          <button type="button" class="trip-locate" data-edge-id="${escapeHtml(trip.edgeId)}">
+          <button type="button" class="trip-locate" data-edge-id="${escapeHtml(trip.edgeId)}" data-trip-index="${index}">
             <span class="trip-route">${escapeHtml(trip.fromLabel)} <span aria-label="to">→</span> ${escapeHtml(trip.toLabel)}</span>
-            <span class="trip-detail">Left <time datetime="${trip.leftIso}">${escapeHtml(trip.leftLabel)}</time> · arrived <time datetime="${trip.arrivedIso}">${escapeHtml(trip.arrivedLabel)}</time> · ${escapeHtml(trip.durationLabel)}</span>
+            <span class="trip-detail">Left <time datetime="${trip.leftIso}">${escapeHtml(trip.leftLabel)}</time> · ${trip.arrivedIso ? `arrived <time datetime="${trip.arrivedIso}">${escapeHtml(trip.arrivedLabel)}</time> · ` : ''}${escapeHtml(trip.durationLabel)}${trip.qualityLabel ? ' · ' + escapeHtml(trip.qualityLabel) : ''}</span>
           </button>
         </li>`;
 }
@@ -739,14 +740,14 @@ function renderTimelineRow(row: TimelineRow): string {
       <li class="${classes.join(' ')}">
         <button type="button" class="timeline-locate" data-entry-id="${escapeHtml(row.entryId)}">
           <span class="timeline-time">${escapeHtml(row.timeLabel)}</span>
-          <span class="timeline-label">${escapeHtml(row.label)}</span>
+          <span class="timeline-label">${row.kind === 'leg' ? 'Leg · ' : ''}${escapeHtml(row.label)}</span>
           <span class="timeline-detail">${escapeHtml(row.detail)}</span>
         </button>
       </li>`;
 }
 
 /**
- * The day's stops and trips, a playback slider over the part of the day with
+ * The day's stops and legs, a playback slider over the part of the day with
  * data, and a `timeline-data` block that `public/day-timeline.js` draws.
  */
 function renderTimelineFragment(view: DayTimelineView): string {
@@ -1337,6 +1338,27 @@ export function createAppServer(deps: AppDeps) {
     }
   });
 
+  // A user's trips that set off in `[from, to)`, Unix epoch seconds, as JSON.
+  app.get('/trips', async (req, res) => {
+    const user = parseUserId(req.query.userId);
+    const from = parseEpochSeconds(req.query.from);
+    const to = parseEpochSeconds(req.query.to);
+    if (user.kind !== 'valid' || from === undefined || to === undefined || from >= to) {
+      res
+        .status(422)
+        .json({ error: 'Choose a user, and a from before a to, in Unix epoch seconds.' });
+      return;
+    }
+    try {
+      if (!deps.tripHistory) throw new Error('No trip history to read trips from');
+      const areas = await deps.areaRepo.listAreas(user.userId);
+      res.json({ trips: await readAreaTrips(deps.tripHistory, user.userId, areas, { from, to }) });
+    } catch (error) {
+      deps.logger.error('Failed to load trips', error);
+      res.status(503).json({ error: 'Could not load trips.' });
+    }
+  });
+
   app.get('/fragments/moves', async (req, res) => {
     const user = parseUserId(req.query.userId);
     if (user.kind === 'missing') {
@@ -1363,30 +1385,23 @@ export function createAppServer(deps: AppDeps) {
     const now = Date.now();
     const range = resolveTimeFrame(parsed.frame, timeZone, now);
     try {
-      // A past time frame reads the events up to its end, for its moves, and the
-      // newest events separately, so "where they are now" stays now.
-      const isOpen = isRangeOpen(range, now);
-      // Areas are needed, not optional as for the events: they place the arrows.
-      const [events, areas, latest] = await Promise.all([
-        deps.areaEvents.listAreaEvents(userId, {
-          limit: MOVE_EVENT_LIMIT,
-          ...(isOpen ? {} : { before: range.to }),
-        }),
+      if (!deps.tripHistory) throw new Error('No trip history to read moves from');
+      // Where the user is now goes by their newest events, whatever the time frame.
+      const [areas, latest] = await Promise.all([
         deps.areaRepo.listAreas(userId),
-        isOpen
-          ? undefined
-          : deps.areaEvents.listAreaEvents(userId, { limit: POSITION_EVENT_LIMIT }),
+        deps.areaEvents.listAreaEvents(userId, { limit: POSITION_EVENT_LIMIT }),
       ]);
-      const { locations } = deps;
-      const graph = await buildAreaMoveGraph(events, areas, {
-        since: range.from,
-        until: range.to,
-        ...(locations && { fixes: (fixRange) => locations.listLocations(userId, fixRange) }),
+      // By arrival, as the graph counts, so a trip under way as the period began still counts.
+      const trips = await readAreaTrips(deps.tripHistory, userId, areas, {
+        from: range.from,
+        to: range.to,
+        by: 'endedAt',
       });
-      if (latest) graph.position = (await buildAreaMoveGraph(latest, areas)).position;
+      const { position } = await buildAreaMoveGraph(latest, areas);
+      const graph = buildAreaTripGraph(trips, position, areas);
       res
         .type('html')
-        .send(renderMovesFragment(buildAreaMoveView(userId, graph, { timeZone, areas })));
+        .send(renderMovesFragment(buildAreaMoveView(userId, graph, { timeZone, areas, trips })));
     } catch (error) {
       deps.logger.error('Failed to load moves', error);
       // No data block, so the map keeps the arrows it last drew until the next poll.

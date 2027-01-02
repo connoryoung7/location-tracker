@@ -25,7 +25,7 @@ const ROWS = [
   },
   {
     entryId: 'entry-2',
-    kind: 'trip',
+    kind: 'leg',
     label: 'Home → Fresh Market',
     startsAt: T + 3600,
     endsAt: T + 4800,
@@ -120,7 +120,7 @@ function setup() {
 describe('positionAt', () => {
   const track = VIEW.track as [number, number, number][];
 
-  test('holds still at a stop and follows a trip in a straight line between points', () => {
+  test('holds still at a stop and follows a leg in a straight line between points', () => {
     expect(positionAt(track, T + 1800)).toEqual(HOME);
     const halfway = positionAt(track, T + 4200)!;
     expect(halfway[0]).toBeCloseTo((HOME[0] + MARKET[0]) / 2, 6);
@@ -154,7 +154,7 @@ describe('describeMoment', () => {
   });
 
   test('a moment two entries share belongs to the one starting then; the last to the one ending', () => {
-    // The stop's departure is the trip's start.
+    // The stop's departure is the leg's start.
     expect(describeMoment(ROWS, T + 3600)).toBe('On the way: Home → Fresh Market');
     expect(describeMoment(ROWS, T)).toBe('At Home');
     // The day's last moment still has an entry.
@@ -171,8 +171,7 @@ describe('attachDayTimeline', () => {
     map.fire('load');
 
     expect(map.addLayer.mock.calls.map(([layer]) => layer.id)).toEqual([
-      TIMELINE_LAYER_IDS.trips,
-      TIMELINE_LAYER_IDS.estimatedTrips,
+      TIMELINE_LAYER_IDS.legs,
       TIMELINE_LAYER_IDS.stops,
     ]);
     expect(map.source.setData).toHaveBeenLastCalledWith(VIEW.featureCollection);
@@ -202,7 +201,7 @@ describe('attachDayTimeline', () => {
     expect(caption()).toContain('On the way: Home → Fresh Market');
   });
 
-  test('clicking a trip frames its route and jumps playback to it; a stop flies to it', () => {
+  test('clicking a leg frames its route and jumps playback to it; a stop flies to it', () => {
     const { map, markers, swap, fragment, click, caption } = setup();
     map.fire('load');
     swap(fragment(VIEW));
@@ -210,7 +209,7 @@ describe('attachDayTimeline', () => {
     click('entry-2');
     expect(map.fitBounds).toHaveBeenLastCalledWith(ROWS[1]!.bounds, { padding: 60, maxZoom: 16 });
     expect(markers[0]!.position).toEqual(HOME);
-    // Captioned as the trip it jumped to, not the stop it set off from.
+    // Captioned as the leg it jumped to, not the stop it set off from.
     expect(caption()).toContain('On the way: Home → Fresh Market');
 
     click('entry-1');
