@@ -37,6 +37,7 @@ config schema up front. The map UI never uses the key itself.
 | `GET /fragments/points?userId=`    | HTMX fragment — the Points view: location fixes as dots      |
 | `GET /fragments/rules?userId=`     | HTMX fragment — route rules; see [Route rules](#route-rules) |
 | `GET /fragments/timeline?userId=`  | HTMX fragment — one day's stops, legs and routes             |
+| `GET /history/points?userId=`      | A user's fixes a page at a time, as JSON; see below          |
 | `POST /areas`                      | Create an area; the server assigns its `id`                  |
 | `PUT /areas/:userId/:areaId`       | Change an area's name and circle; see below                  |
 | `PATCH /areas/:userId/:areaId`     | Put an area in a category, or take it out                    |
@@ -420,20 +421,74 @@ range falls back to the default and says so above the map.
 
 `GET /fragments/points?userId=&range=&from=&to=&tz=` reads the user's stored fixes
 in the time frame (`listLocations`, through the `locations (tid, tst)` index), and
-draws a dot for each over a faint line joining them in time order. Resting the
-cursor on a dot shows when it was sent, and how accurate it was when the phone
-said. **Show all on the map** frames them.
+draws a dot for each. Faint lines join the fixes accurate enough to trace a route
+through (within 200 m, as for visits and trips) in time order, and break wherever
+the fixes stop for more than 5 minutes: an outage is a break in the line, not a
+straight line across it. The panel says how many such gaps there are. Resting the
+cursor on a dot shows when it was sent and how accurate it was when the phone
+said, or, just after a gap, how long the gap was ("After a 32 min gap"). A fix too
+inaccurate to be on a line says so. **Show all on the map** frames them.
 
-The map draws at most 5,000 points. Past that, the fixes are thinned to 5,000
-spread evenly through them, the first and last always included, and the panel
-says how many there are: "Showing 5,000 of 41,230 points". Evenly by count, so a
-busy afternoon keeps more of its fixes than a quiet night. Every fix is still read
-on the server; at a few hundred bytes each, a year of them is fine.
+The map draws at most 5,000 points. Past that, the route is simplified, one stretch
+between gaps at a time (Douglas–Peucker): the fixes the line passes closest to are
+left out until 5,000 are left, so a long straight drive keeps a few and a winding
+walk many. It never leaves out the first or last fix of a stretch, so every gap is
+still a break where it was, nor the fixes either side of where the route goes into
+or out of one of the user's areas. Inaccurate fixes, which are on no line, go
+first. The panel says how many there are: "Showing 5,000 of 41,230 points". When
+the gaps and crossings alone need more than 5,000, they are all drawn. Every fix is
+still read on the server, and simplifying is for drawing only: distances,
+durations and visits are always worked out from every fix.
 
 The points load only while the Points view shows, and reload when the user or the
 time frame changes. They are polled every 30 seconds only when the time frame
-reaches today: a past one can't change. Inaccurate fixes are drawn like any other
-(see #62).
+reaches today: a past one can't change.
+
+### History points, as JSON
+
+`GET /history/points?userId=&from=&to=&tz=&limit=&cursor=` gives a user's fixes in
+`[from, to)`, Unix epoch seconds, oldest first, a page at a time, with the same
+rules as the Points view but nothing left out:
+
+```json
+{
+  "userId": "AB",
+  "from": 1763874000,
+  "to": 1763960400,
+  "timeZone": "America/New_York",
+  "units": { "time": "seconds", "distance": "meters" },
+  "calculationRevision": 1,
+  "gapThresholdSeconds": 300,
+  "maxAccuracyMeters": 200,
+  "points": [
+    { "tst": 1763880120, "lat": 42.3467, "lon": -71.0972, "acc": 12, "isReliable": true, "gapSeconds": null },
+    { "tst": 1763882040, "lat": 42.3482, "lon": -71.0931, "acc": null, "isReliable": true, "gapSeconds": 1920 }
+  ],
+  "nextCursor": "MToxNzYzODgyMDQwOjE6MTc2Mzg4MjA0MA"
+}
+```
+
+- `acc` is the accuracy the phone reported, in meters, or `null` when it sent none.
+  `isReliable` is whether that is within `maxAccuracyMeters`; a fix without one counts.
+- `gapSeconds`, on a reliable fix, is the time since the reliable fix before it, when
+  that is more than `gapThresholdSeconds`: the route breaks there. It is `null`
+  otherwise, on an unreliable fix, and on the first reliable fix of the query, as
+  nothing before `from` is read. A gap that falls between two pages is still marked.
+- `limit` is the page size, 1 to 5,000, and 1,000 by default. Pass `nextCursor` back
+  as `cursor`, keeping the other parameters, until it is `null`. Every fix comes
+  exactly once, in the order they are stored: by time, then as they arrived. A fix
+  stored later for a second already read is not returned. A cursor only works with
+  the window it came from.
+- `tz` is optional, an IANA zone, echoed in its canonical spelling; times are UTC
+  seconds either way. It is there to match [`/visits`](visit-dashboard.md).
+- `calculationRevision` goes up whenever the rules for `isReliable` or `gapSeconds` change.
+
+Anything else answers `422` with an `error`, and a store that can't be read `503`.
+Each page is one read of the `locations (tid, tst)` index from the cursor's second.
+`bun scripts/bench-history-points.ts [--days 365] [--postgres]` times day, month and
+year reads on a seeded history; on an M1, a year of about 390,000 fixes pages
+through in about 0.2 s on SQLite and 1–1.4 s on Postgres, so the time index is
+enough, with no spatial index needed.
 
 ## Route rules
 

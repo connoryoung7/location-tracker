@@ -314,8 +314,10 @@ export class PostgresLocationRepository
     let timestamp = range.from ?? 0;
     let id = 0;
     while (true) {
+      // The index range starts where the last batch ended, not at `from`, so a
+      // long read doesn't scan everything before each batch again.
       const rows = await this.conn`SELECT id, lat, lon, tst, tid, acc FROM locations
-        WHERE tid = ${userId} AND tst >= ${range.from ?? 0} AND tst <= ${range.to ?? 2147483647}
+        WHERE tid = ${userId} AND tst >= ${timestamp} AND tst <= ${range.to ?? 2147483647}
         AND (tst > ${timestamp} OR (tst = ${timestamp} AND id > ${id})) ORDER BY tst, id LIMIT 1000`;
       if (!rows.length) return;
       for (const row of rows) {

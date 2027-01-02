@@ -748,6 +748,132 @@ describe('GET /trips', () => {
   });
 });
 
+describe('GET /history/points', () => {
+  const fix = (tst: number, lon: number, acc?: number): LocationPayload => ({
+    _type: 'location',
+    tid: 'AB',
+    lat: 42.36,
+    lon,
+    tst,
+    ...(acc === undefined ? {} : { acc }),
+  });
+  type PointsBody = {
+    points: { tst: number; lon: number; gapSeconds: number | null }[];
+    nextCursor: string | null;
+  };
+
+  test('returns a page of fixes with their accuracy and gaps, stating its units and rules', async () => {
+    storedLocations = [
+      fix(100, -71.1, 8),
+      fix(160, -71.09),
+      fix(2_000, -71.08, 900),
+      fix(2_100, -71.07),
+    ];
+
+    const res = await fetch(
+      `${baseUrl}/history/points?userId=AB&from=100&to=2100&tz=America/New_York`,
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      userId: 'AB',
+      from: 100,
+      to: 2_100,
+      timeZone: 'America/New_York',
+      units: { time: 'seconds', distance: 'meters' },
+      calculationRevision: 1,
+      gapThresholdSeconds: 300,
+      maxAccuracyMeters: 200,
+      points: [
+        { tst: 100, lat: 42.36, lon: -71.1, acc: 8, isReliable: true, gapSeconds: null },
+        { tst: 160, lat: 42.36, lon: -71.09, acc: null, isReliable: true, gapSeconds: null },
+        { tst: 2_000, lat: 42.36, lon: -71.08, acc: 900, isReliable: false, gapSeconds: null },
+      ],
+      nextCursor: null,
+    });
+    // `to` is left out, so the store is read to the second before it.
+    expect(listLocations).toHaveBeenLastCalledWith('AB', { from: 100, to: 2_099 });
+  });
+
+  test('following nextCursor returns every fix exactly once, in order', async () => {
+    storedLocations = [100, 200, 200, 200, 300, 2_000, 2_000].map((tst, index) =>
+      fix(tst, -71 + index / 100),
+    );
+
+    const points: PointsBody['points'] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+      const query = new URLSearchParams({ userId: 'AB', from: '0', to: '3000', limit: '2' });
+      if (cursor) query.set('cursor', cursor);
+      const res = await fetch(`${baseUrl}/history/points?${query}`);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as PointsBody;
+      points.push(...body.points);
+      cursor = body.nextCursor;
+      pages += 1;
+    } while (cursor);
+
+    expect(points.map((point) => Math.round((point.lon + 71) * 100))).toEqual([
+      0, 1, 2, 3, 4, 5, 6,
+    ]);
+    expect(pages).toBe(4);
+    // The gap is marked on the fix after it, though a page ended just before.
+    expect(points.map((point) => point.gapSeconds)).toEqual([
+      null,
+      null,
+      null,
+      null,
+      null,
+      1_700,
+      null,
+    ]);
+  });
+
+  test('refuses a missing user, window, time zone, page size or cursor', async () => {
+    storedLocations = [fix(100, -71), fix(200, -71.01)];
+    const first = (await fetch(`${baseUrl}/history/points?userId=AB&from=0&to=1000&limit=1`).then(
+      (res) => res.json(),
+    )) as PointsBody;
+    listLocations.mockClear();
+
+    for (const query of [
+      'from=0&to=1000',
+      `userId=${'A'.repeat(65)}&from=0&to=1000`,
+      'userId=AB&to=1000',
+      'userId=AB&from=1000&to=1000',
+      'userId=AB&from=-1&to=1000',
+      'userId=AB&from=0&to=1e3',
+      'userId=AB&from=0&to=1000&tz=Mars/Olympus_Mons',
+      'userId=AB&from=0&to=1000&tz=',
+      'userId=AB&from=0&to=1000&limit=0',
+      'userId=AB&from=0&to=1000&limit=5001',
+      'userId=AB&from=0&to=1000&limit=ten',
+      'userId=AB&from=0&to=1000&cursor=',
+      'userId=AB&from=0&to=1000&cursor=made-up',
+      // A cursor from another window.
+      `userId=AB&from=150&to=1000&cursor=${first.nextCursor}`,
+      `userId=AB&from=0&to=1000&cursor=${first.nextCursor}&cursor=${first.nextCursor}`,
+    ]) {
+      const res = await fetch(`${baseUrl}/history/points?${query}`);
+      expect({ query, status: res.status }).toEqual({ query, status: 422 });
+      expect(((await res.json()) as { error: string }).error).toContain('Choose a user');
+    }
+    expect(listLocations).not.toHaveBeenCalled();
+  });
+
+  test('says so when the history cannot be read', async () => {
+    listLocations.mockImplementationOnce(() => ({
+      [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(new Error('db down')) }),
+    }));
+
+    const res = await fetch(`${baseUrl}/history/points?userId=AB&from=0&to=1000`);
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'Could not load points.' });
+  });
+});
+
 describe('GET /fragments/timeline', () => {
   const DAY = zonedDayRange('2026-11-22', 'America/New_York');
   const HOME = { lat: 42.3467, lon: -71.0972 };
@@ -863,6 +989,33 @@ describe('GET /fragments/timeline', () => {
     expect(dayTimeline).not.toHaveBeenCalled();
   });
 
+  test("draws each leg simplified, keeping the fixes either side of the user's areas' edges", async () => {
+    // Due east along a street, a fix every 10 s; a small area around the 7th.
+    const street = Array.from({ length: 21 }, (_, index) => ({
+      lat: HOME.lat,
+      lon: HOME.lon + index * 0.001,
+      tst: DAY.from + 9 * 3600 + index * 10,
+    }));
+    dayTimeline.mockImplementation(async () =>
+      timelineDay([{ ...toMarket, path: street, segments: [street] }]),
+    );
+    areaRepo.listAreas.mockImplementationOnce(() =>
+      Promise.resolve([
+        buildArea({ userId: 'AB', lat: HOME.lat, lon: HOME.lon + 0.007, radius: 30 }),
+      ]),
+    );
+
+    const html = await fetch(`${baseUrl}/fragments/timeline?userId=AB&date=2026-11-22`).then(
+      (res) => res.text(),
+    );
+
+    const [line] = readTimelineData(html).featureCollection.features;
+    expect(
+      line.geometry.coordinates.map(([lon]: [number]) => Math.round((lon - HOME.lon) * 1000)),
+    ).toEqual([0, 6, 7, 8, 20]);
+    expect(areaRepo.listAreas).toHaveBeenCalledWith('AB');
+  });
+
   test('escapes place names in the list and the embedded JSON', async () => {
     const hostile = '</script><img src=x onerror=alert(1)>';
     dayTimeline.mockImplementation(async () =>
@@ -943,14 +1096,42 @@ describe('GET /fragments/points', () => {
     const data = readPointsData(html);
     expect(data.userId).toBe('AB');
     expect(data.total).toBe(2);
-    // The line, then a dot per fix.
+    // Six days apart: a gap, so a dot per fix and no line joining them.
     expect(
       data.featureCollection.features.map((f: { geometry: { type: string } }) => f.geometry.type),
-    ).toEqual(['LineString', 'Point', 'Point']);
+    ).toEqual(['Point', 'Point']);
+    expect(html).toContain('1 gap of over 5 minutes with no fixes, where the line breaks.');
     expect(html).toContain('class="points-frame');
   });
 
-  test('all time reads every fix and thins past 5,000, saying how many there are', async () => {
+  test("past 5,000, always keeps the fixes either side of the user's areas' edges", async () => {
+    // A zigzag, every fix a corner, but for a straight stretch through an area.
+    storedLocations = Array.from({ length: 6_000 }, (_, index) => ({
+      ...location(1_000 + index, -71 + index * 0.0001),
+      lat: index >= 3_000 && index < 3_100 ? 42.36 : 42.36 + (index % 2) * 0.0005,
+    }));
+    const area = buildArea({ userId: 'AB', lat: 42.36, lon: -71 + 3_050 * 0.0001, radius: 100 });
+    areaRepo.listAreas.mockImplementationOnce(() => Promise.resolve([area]));
+
+    const html = await fetch(`${baseUrl}/fragments/points?userId=AB&range=all`).then((res) =>
+      res.text(),
+    );
+
+    const shown = new Set(
+      readPointsData(html)
+        .featureCollection.features.filter(
+          (feature: { geometry: { type: string } }) => feature.geometry.type === 'Point',
+        )
+        .map((feature: { properties: { tst: number } }) => feature.properties.tst),
+    );
+    // The straight stretch goes first, all but where it crosses the edge.
+    const stretch = storedLocations.slice(3_001, 3_099).map((fix) => fix.tst);
+    const kept = stretch.filter((tst) => shown.has(tst));
+    expect(kept).toHaveLength(4);
+    expect(areaRepo.listAreas).toHaveBeenCalledWith('AB');
+  });
+
+  test('all time reads every fix and simplifies past 5,000, saying how many there are', async () => {
     storedLocations = Array.from({ length: 6_000 }, (_, index) => location(1_000 + index, -71));
 
     const html = await fetch(`${baseUrl}/fragments/points?userId=AB&range=all`).then((res) =>

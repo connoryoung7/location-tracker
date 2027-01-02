@@ -282,6 +282,18 @@ describe('attachMapViews', () => {
     );
     expect(views.describeDot({ ...properties, userId: 'CD' })).toBeNull();
   });
+
+  test('says when a point comes after a gap, or is too inaccurate to be on the line', () => {
+    const { views } = setup();
+    const properties = { ...POINTS.featureCollection.features[0]!.properties, userId: 'AB' };
+
+    expect(views.describeDot({ ...properties, gapLabel: '9 h 35 min' })!.label).toBe(
+      'After a 9 h 35 min gap',
+    );
+    expect(views.describeDot({ ...properties, acc: 900, isReliable: false })!.label).toBe(
+      'Inaccurate (within 900 m)',
+    );
+  });
 });
 
 test('reachesToday', () => {

@@ -44,6 +44,10 @@ user stopped on the way.
 - **Route:** the fixes on the way, in segments, traced as for a trip
   (`measurePath`): fixes less accurate than 200 m are left out, and two more than
   5 minutes apart, or further apart than 360 km/h could cover, are not joined.
+  The map draws each segment simplified to within 5 m of its fixes, keeping its
+  ends and the fixes either side of an area's edge, as the
+  [Points view](area-map-ui.md#the-points-view) does; the distance and playback
+  use every fix.
 - **Distance:** measured along the route when it is one unbroken segment. When the
   fixes break off, or there are none (the phone was quiet), it reads "distance
   unknown" and the map draws no line: never a straight-line guess between stops.

@@ -131,6 +131,27 @@ export function describeLocationRepositoryContract(
         expect(await collect(backend.locations.listLocations('nobody'))).toEqual([]);
       });
 
+      test('history longer than one batch comes whole, in order, from a range that starts part-way', async () => {
+        // Three fixes a second for 1,000 seconds, so batches end mid-second.
+        const count = 3_000;
+        for (let index = 0; index < count; index += 1) {
+          await backend.locations.saveLocation({
+            _type: 'location',
+            tid: 'u',
+            tst: 1 + Math.floor(index / 3),
+            lat: 0,
+            lon: index,
+          });
+        }
+        const lons = async (range?: { from?: number; to?: number }) =>
+          (await collect(backend.locations.listLocations('u', range))).map(({ lon }) => lon);
+
+        expect(await lons()).toEqual(Array.from({ length: count }, (_, index) => index));
+        expect(await lons({ from: 101, to: 900 })).toEqual(
+          Array.from({ length: (900 - 101 + 1) * 3 }, (_, index) => 300 + index),
+        );
+      });
+
       test('a read stopped part-way leaves the next one whole', async () => {
         for (const tst of [1, 2, 3]) {
           await backend.locations.saveLocation({
